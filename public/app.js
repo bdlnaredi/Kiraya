@@ -122,7 +122,7 @@ window.addEventListener('hashchange', route);
 
 async function boot() {
   const s = await api('/api/status');
-  STATE.user = s.user; STATE.setup = s.setup_needed; STATE.business = s.business_name;
+  STATE.user = s.user; STATE.setup = s.setup_needed; STATE.business = s.business_name; STATE.app_link = s.app_link;
   route();
 }
 
@@ -244,8 +244,8 @@ async function tenantForm(t, unitId) {
   });
 }
 function showPin(id, name, phone, pin, isNew) {
-  const url = location.origin;
-  const text = `Namaste ${name}, you can now see your rent bills, pay by UPI and raise repair requests here:\n${url}\nLogin: ${phone}\nPIN: ${pin}`;
+  const link = STATE.app_link || '';
+  const text = `Namaste ${name}, you can now see your rent bills, pay by UPI and raise repair requests in the Kiraya app.${link ? `\nDownload the app: ${link}` : ''}\nLogin mobile: ${phone}\nPIN: ${pin}`;
   const s = openModal(`<h3>${isNew ? 'Tenant added' : 'New PIN made'}</h3><p>${esc(name)} logs in with mobile <b>${esc(phone)}</b> and PIN</p>
     <p style="font-size:36px;font-weight:800;letter-spacing:6px;text-align:center;margin:6px 0">${esc(pin)}</p><p class="hint">Note it down — it won't be shown again. You can make a new PIN anytime.</p>
     <div class="actions"><a class="btn wa" target="_blank" href="https://wa.me/91${esc(String(phone).replace(/\D/g, '').slice(-10))}?text=${encodeURIComponent(text)}">Send on WhatsApp</a><button class="btn" id="cp">Share</button><button class="btn primary" id="ok" style="flex:1">Done</button></div>`);
@@ -524,7 +524,7 @@ async function reportsPage() {
 async function remindersPage() {
   setTop('Send reminders', { back: 'more' });
   const list = await api('/api/reminders');
-  view(`<p class="hint" style="margin-top:0">Each button opens WhatsApp or SMS on your phone with the message ready — just press send. The message has the amount, your UPI ID and the link to pay.</p>
+  view(`<p class="hint" style="margin-top:0">Each button opens WhatsApp or SMS on your phone with the message ready — just press send. The message has the amount and your UPI ID.</p>
     <div class="card" style="padding:4px 14px"><ul class="list">${list.map((r) => `<li><div class="main"><div class="t">${esc(r.name)}</div><div class="s">Due ${rs(r.balance)}</div></div>
       <a class="btn small wa" target="_blank" href="${esc(r.whatsapp)}" data-sent>WhatsApp</a><a class="btn small" href="${esc(r.sms)}" data-sent>SMS</a></li>`).join('') || '<li class="empty">Nobody has dues 🎉</li>'}</ul></div>
     ${list[0] ? `<div class="card"><h2>Message preview</h2><pre style="white-space:pre-wrap;font:inherit;font-size:14px;margin:0">${esc(list[0].text)}</pre></div>` : ''}`);
@@ -544,9 +544,8 @@ async function settingsPage() {
       { name: 'late_fee_type', label: 'Type', type: 'select', options: [['none', 'No late fee'], ['flat', 'Fixed amount once'], ['percent', '% of rent once'], ['per_day', 'Amount per day late']], full: true },
       { name: 'late_fee_amount', label: 'Amount (₹ or %)', type: 'number' }, { name: 'grace_days', label: 'Grace days after due', type: 'number', step: 1 },
       { name: 'late_fee_cap', label: 'Maximum late fee ₹ (0 = no limit)', type: 'number', full: true }] },
-    { legend: 'Links & receipts', fields: [{ name: 'public_url', label: 'Public link of this app', ph: 'https://kiraya.yourdomain.com', hint: 'Added to reminders so tenants can open the app and pay' }, { name: 'receipt_footer', label: 'Footer on bills & receipts' }] },
+    { legend: 'App & receipts', fields: [{ name: 'app_link', label: 'Kiraya Android app download link', hint: 'Sent to new tenants with their PIN' }, { name: 'receipt_footer', label: 'Footer on bills & receipts' }] },
   ].map((f) => fieldHtml(f, s)).join('')}<button class="btn primary block">Save settings</button></form></div>`);
-  if (!s.public_url) $('#f_public_url').value = location.origin;
   $('#stf').onsubmit = async (e) => { e.preventDefault(); try { const r = await api('/api/settings', { method: 'PUT', body: readForm(e.target) }); STATE.business = r.business_name; toast('Settings saved'); } catch (err) { fail(err); } };
 }
 

@@ -159,7 +159,7 @@ const DEFAULT_SETTINGS = {
   late_fee_cap: '1000',
   grace_days: '3',
   auto_generate: '1',
-  public_url: '',
+  app_link: 'https://github.com/bdlnaredi/kiraya/releases/latest/download/Kiraya.apk',
   receipt_footer: 'Thank you!',
 };
 

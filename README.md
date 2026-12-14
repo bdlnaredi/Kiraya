@@ -1,6 +1,6 @@
 # Kiraya — rent tracking & collection
 
-A self-hosted app to track and collect rent from tenants. It runs in Docker on Unraid, and the owner and the tenants install it on their Android phones from Chrome. It does not link to any other app.
+A self-hosted app to track and collect rent from tenants. The server runs in Docker on Unraid. Owners and tenants use the **Kiraya Android app**, which has the server address built in, so nobody types it or sees it. It does not link to any other app.
 
 ## What it does
 
@@ -49,17 +49,25 @@ Copy `unraid/kiraya.xml` to `/boot/config/plugins/dockerMan/templates-user/my-ki
 The Docker image is built automatically by GitHub Actions each time code is pushed to `main`. To also publish it to Docker Hub, add the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
 
 ## Make it reachable for tenants
-Tenants need to open the app from their own phones, so give it a public address with your Cloudflare Tunnel. Add a public hostname such as `kiraya.<your-domain>` → `http://<unraid-ip>:8098`. Then open **More → Settings** in Kiraya and set **Public link** to that address, so reminders carry the right link.
+Tenants open Kiraya from their own phones, so give the server a public address with your Cloudflare Tunnel: add a public hostname pointing to `http://<unraid-ip>:8098`.
+
+## Android app
+The Android app (in `android/`) is built by GitHub Actions and published on the **Kiraya Android app** release as `Kiraya.apk`. Settings → App link in Kiraya already points to that download link, so new tenants get it with their PIN.
+
+The server address is **never stored in this repo** and is never shown in the app:
+- It is read at build time from the repository secret `KIRAYA_URL` (or from `kiraya.url=` in a git-ignored `android/local.properties` file for laptop builds), and it is stored scrambled inside the APK.
+- The app has no address bar. It uses its own “Can't reach Kiraya” page instead of WebView or tunnel error pages, which would show the address. Long-pressing links does nothing, and pop-up dialogs carry no page address.
+- Bills, receipts, CSV exports and backups are downloaded inside the app, then opened in a PDF viewer or passed to WhatsApp or Drive as plain files.
+- Messages to tenants (PIN and reminders) contain the app download link, never the server address.
+
+Repository secrets needed for the build: `KIRAYA_URL`, `KEYSTORE_BASE64` (the signing key, base64 encoded) and `KEYSTORE_PASSWORD`. Every update must be signed with the same key so it installs over the old version.
 
 ## First start
-1. Open `http://<unraid-ip>:8098` (or your public link) and create the owner account, including your UPI ID.
+1. Install the Kiraya app, open it and create the owner account, including your UPI ID.
 2. **More → Buildings & units**: add your building, then its rooms, flats or shops.
-3. **Tenants → + Add tenant**: Kiraya shows a 4-digit PIN. Tap **Send on WhatsApp** to send the tenant their login details.
+3. **Tenants → + Add tenant**: Kiraya shows a 4-digit PIN. Tap **Send on WhatsApp** to send the tenant the app download link and their login details.
 4. **More → Settings**: check the due day, electricity rate per unit and late fee.
 5. Each month, enter the meter readings (Bills → Meter readings), then send reminders (More → Send reminders).
-
-## Install on Android
-Open the public link in Chrome, tap the **⋮ menu**, then **Add to Home screen → Install**. Kiraya opens full screen like a normal app. Tenants do the same.
 
 ## Data & backup
 Everything is kept in `/mnt/user/appdata/kiraya` (database `kiraya.db` plus repair photos in `uploads/`). To download a copy, use **More → Download full backup**. To restore, stop the container, replace `kiraya.db` with the backup file, and start the container again.

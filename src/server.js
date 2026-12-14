@@ -53,7 +53,7 @@ const ownerExists = () => !!db.prepare("SELECT 1 FROM users WHERE role = 'owner'
 
 app.get('/api/status', (req, res) => {
   const s = getSettings();
-  res.json({ setup_needed: !ownerExists(), user: currentUser(req), business_name: s.business_name });
+  res.json({ setup_needed: !ownerExists(), user: currentUser(req), business_name: s.business_name, app_link: s.app_link });
 });
 
 app.post('/api/setup', wrap((req, res) => {
@@ -110,7 +110,7 @@ function reminderFor(t) {
   if (last) lines.push(`Your bill for ${last.period} is ${money(last.total)} (due ${last.due_date}).`);
   lines.push(`Total amount due: ${money(L.balance)}.`);
   if (s.upi_id) lines.push(`Pay by UPI to ${s.upi_id}.`);
-  if (s.public_url) lines.push(`View bill & pay: ${s.public_url.replace(/\/$/, '')}`);
+  lines.push('View your bill and pay in the Kiraya app.');
   lines.push(`- ${s.business_name}`);
   const text = lines.join('\n');
   const ph = '91' + normPhone(t.phone);

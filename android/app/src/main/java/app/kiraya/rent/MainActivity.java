@@ -1,0 +1,361 @@
+package app.kiraya.rent;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.net.http.SslError;
+import android.os.Bundle;
+import android.view.Gravity;
+import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.JsResult;
+import android.webkit.SslErrorHandler;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Kiraya Android app: opens the Kiraya server that was built into the app.
+ * The server address is never displayed: no address bar, our own error page instead of
+ * WebView's (which would show the address), no link previews on long-press, no address in
+ * dialogs, and files (bills, receipts, exports) are downloaded inside the app and handed to
+ * other apps as local files.
+ */
+public class MainActivity extends Activity {
+    private static final int PICK_PHOTO = 7;
+
+    private WebView web;
+    private String base = "";
+    private String host = "";
+    private ValueCallback<Uri[]> fileCallback;
+    private boolean offline = false;
+    private boolean clearHistoryOnLoad = false;
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        base = Hidden.server();
+        Uri b = Uri.parse(base);
+        host = b.getHost() == null ? "" : b.getHost();
+        if (host.isEmpty()) {
+            TextView t = new TextView(this);
+            t.setText("This copy of Kiraya was built without a server.\nPlease install the official app.");
+            t.setGravity(Gravity.CENTER);
+            t.setPadding(48, 48, 48, 48);
+            setContentView(t);
+            return;
+        }
+
+        WebView.setWebContentsDebuggingEnabled(false);
+        web = new WebView(this);
+        web.setBackgroundColor(Color.parseColor("#f4f2ee"));
+        setContentView(web);
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setSupportMultipleWindows(false);           // target=_blank opens here, so we can intercept it
+        s.setJavaScriptCanOpenWindowsAutomatically(false);
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(true);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        s.setUserAgentString(s.getUserAgentString() + " KirayaApp/" + BuildConfig.VERSION_NAME);
+
+        CookieManager cm = CookieManager.getInstance();
+        cm.setAcceptCookie(true);
+        cm.setAcceptThirdPartyCookies(web, false);
+
+        web.addJavascriptInterface(new Bridge(), "KirayaApp");
+        web.setWebViewClient(new Client());
+        web.setWebChromeClient(new Chrome());
+        web.setDownloadListener((url, ua, disposition, mime, length) -> download(url));
+
+        // Long-pressing a link or image would show its address: block that, keep text selection in inputs.
+        web.setOnLongClickListener(v -> {
+            int t = web.getHitTestResult().getType();
+            return t == WebView.HitTestResult.SRC_ANCHOR_TYPE
+                    || t == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+                    || t == WebView.HitTestResult.IMAGE_TYPE;
+        });
+        web.setLongClickable(true);
+
+        if (saved == null || web.restoreState(saved) == null) web.loadUrl(base + "/");
+    }
+
+    private boolean isOurs(Uri u) {
+        return u != null && "https".equalsIgnoreCase(u.getScheme()) && host.equalsIgnoreCase(u.getHost());
+    }
+
+    private static boolean isFile(String path) {
+        return path != null && (path.matches("/api/(bills|payments)/\\d+/pdf")
+                || path.startsWith("/api/export/") || path.equals("/api/backup"));
+    }
+
+    private class Client extends WebViewClient {
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+            Uri u = req.getUrl();
+            if (isOurs(u)) {
+                if (isFile(u.getPath())) { download(u.toString()); return true; }
+                return false;
+            }
+            openOutside(u);
+            return true;
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            if (clearHistoryOnLoad && !offline) { view.clearHistory(); clearHistoryOnLoad = false; }
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+            if (req.isForMainFrame()) showOffline();
+        }
+
+        @Override
+        public void onReceivedHttpError(WebView view, WebResourceRequest req, WebResourceResponse resp) {
+            // Proxy / tunnel error pages (502, 530 …) print the site address — replace them.
+            if (req.isForMainFrame() && resp.getStatusCode() >= 500) showOffline();
+        }
+
+        @Override
+        public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
+            handler.cancel();
+            showOffline();
+        }
+    }
+
+    private class Chrome extends WebChromeClient {
+        @Override
+        public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
+            if (fileCallback != null) fileCallback.onReceiveValue(null);
+            fileCallback = cb;
+            Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
+            pick.addCategory(Intent.CATEGORY_OPENABLE);
+            pick.setType("image/*");
+            try {
+                startActivityForResult(Intent.createChooser(pick, "Choose a photo"), PICK_PHOTO);
+            } catch (ActivityNotFoundException e) {
+                fileCallback.onReceiveValue(null);
+                fileCallback = null;
+                toast("No app found to pick a photo");
+            }
+            return true;
+        }
+
+        // Default dialogs are titled with the page address — use plain ones.
+        @Override
+        public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+            new AlertDialog.Builder(MainActivity.this).setMessage(message)
+                    .setPositiveButton("OK", (d, w) -> result.confirm())
+                    .setOnCancelListener(d -> result.cancel()).show();
+            return true;
+        }
+
+        @Override
+        public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+            new AlertDialog.Builder(MainActivity.this).setMessage(message)
+                    .setPositiveButton("OK", (d, w) -> result.confirm())
+                    .setNegativeButton("Cancel", (d, w) -> result.cancel())
+                    .setOnCancelListener(d -> result.cancel()).show();
+            return true;
+        }
+    }
+
+    /** Called from the offline page. */
+    private class Bridge {
+        @JavascriptInterface
+        public void retry() {
+            runOnUiThread(() -> {
+                offline = false;
+                clearHistoryOnLoad = true;
+                web.loadUrl(base + "/");
+            });
+        }
+    }
+
+    private void showOffline() {
+        if (offline) return;
+        offline = true;
+        String html;
+        try (InputStream in = getAssets().open("offline.html")) {
+            ByteArrayOutputStream bo = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+            html = bo.toString("UTF-8");
+        } catch (Exception e) {
+            html = "<p>Can't reach Kiraya. <button onclick='KirayaApp.retry()'>Try again</button></p>";
+        }
+        web.stopLoading();
+        web.loadDataWithBaseURL(null, html, "text/html", "UTF-8", null);
+    }
+
+    /** WhatsApp, SMS, phone calls, UPI apps and any other outside link. */
+    private void openOutside(Uri u) {
+        String sc = u.getScheme() == null ? "" : u.getScheme().toLowerCase();
+        Intent i;
+        switch (sc) {
+            case "tel": i = new Intent(Intent.ACTION_DIAL, u); break;
+            case "upi": i = Intent.createChooser(new Intent(Intent.ACTION_VIEW, u), "Pay with"); break;
+            case "sms": case "smsto": case "mailto": case "https": case "http": case "whatsapp":
+                i = new Intent(Intent.ACTION_VIEW, u); break;
+            default: return; // ignore javascript:, file:, intent: etc.
+        }
+        try {
+            startActivity(i);
+        } catch (ActivityNotFoundException e) {
+            toast("upi".equals(sc) ? "No UPI app found" : "No app found to open this");
+        }
+    }
+
+    /** Downloads a bill / receipt / export inside the app, then opens or shares it as a file. */
+    private void download(String url) {
+        toast("Opening…");
+        final String ua = web.getSettings().getUserAgentString();
+        final String cookie = CookieManager.getInstance().getCookie(url);
+        new Thread(() -> {
+            HttpURLConnection c = null;
+            try {
+                c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(60000);
+                if (cookie != null) c.setRequestProperty("Cookie", cookie);
+                c.setRequestProperty("User-Agent", ua);
+                int code = c.getResponseCode();
+                if (code != 200) {
+                    String msg = "Could not open the file";
+                    InputStream es = c.getErrorStream();
+                    if (es != null) {
+                        String body = new String(readAll(es), StandardCharsets.UTF_8);
+                        Matcher m = Pattern.compile("\"error\"\\s*:\\s*\"([^\"]+)\"").matcher(body);
+                        if (m.find()) msg = m.group(1);
+                    }
+                    final String fm = msg;
+                    runOnUiThread(() -> toast(fm));
+                    return;
+                }
+                String name = fileName(c.getHeaderField("Content-Disposition"), Uri.parse(url).getPath());
+                File out = new File(FilesProvider.dir(this), name);
+                try (InputStream in = c.getInputStream(); OutputStream os = new FileOutputStream(out)) {
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                }
+                runOnUiThread(() -> hand(out));
+            } catch (Exception e) {
+                runOnUiThread(() -> toast("Could not open the file. Check your internet."));
+            } finally {
+                if (c != null) c.disconnect();
+            }
+        }).start();
+    }
+
+    private static byte[] readAll(InputStream in) throws java.io.IOException {
+        ByteArrayOutputStream bo = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int n;
+        while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+        return bo.toByteArray();
+    }
+
+    private static String fileName(String disposition, String path) {
+        String name = null;
+        if (disposition != null) {
+            Matcher m = Pattern.compile("filename=\"?([^\";]+)\"?").matcher(disposition);
+            if (m.find()) name = m.group(1);
+        }
+        if (name == null) {
+            if (path != null && path.endsWith("/pdf")) name = "Kiraya.pdf";
+            else if (path != null && path.startsWith("/api/export/")) name = "kiraya-" + path.substring(12) + ".csv";
+            else name = "kiraya-file";
+        }
+        return name.replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    private void hand(File f) {
+        Uri uri = FilesProvider.uriFor(f);
+        String type = FilesProvider.typeFor(f.getName());
+        Intent i;
+        if ("application/pdf".equals(type)) {
+            i = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, type);
+        } else {
+            i = new Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri);
+        }
+        i.setClipData(ClipData.newRawUri(f.getName(), uri));
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(Intent.createChooser(i, "application/pdf".equals(type) ? "Open with" : "Save or share " + f.getName()));
+        } catch (ActivityNotFoundException e) {
+            // No PDF viewer: offer to share instead (WhatsApp, Drive …)
+            Intent s = new Intent(Intent.ACTION_SEND).setType(type).putExtra(Intent.EXTRA_STREAM, uri);
+            s.setClipData(ClipData.newRawUri(f.getName(), uri));
+            s.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            try { startActivity(Intent.createChooser(s, "Share " + f.getName())); }
+            catch (ActivityNotFoundException e2) { toast("No app found to open this file"); }
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        if (request == PICK_PHOTO && fileCallback != null) {
+            Uri[] r = (result == RESULT_OK && data != null && data.getData() != null) ? new Uri[] { data.getData() } : null;
+            fileCallback.onReceiveValue(r);
+            fileCallback = null;
+            return;
+        }
+        super.onActivityResult(request, result, data);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (web != null && !offline && web.canGoBack()) web.goBack();
+        else super.onBackPressed();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (web != null && !offline) web.saveState(out);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (web != null) web.onPause();
+        CookieManager.getInstance().flush();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (web != null) web.onResume();
+    }
+
+    private void toast(String m) {
+        Toast.makeText(this, m, Toast.LENGTH_SHORT).show();
+    }
+}

@@ -1,0 +1,64 @@
+plugins { id 'com.android.application' }
+
+// The server address is NEVER stored in this repo. It comes from:
+//   - the KIRAYA_URL environment variable (GitHub Actions secret), or
+//   - "kiraya.url=https://..." in android/local.properties (git-ignored) for laptop builds.
+// It is scrambled before being put into the app so it can't be read as plain text.
+def localProps = new Properties()
+def lp = rootProject.file('local.properties')
+if (lp.exists()) lp.withInputStream { localProps.load(it) }
+def serverUrl = (System.getenv('KIRAYA_URL') ?: localProps.getProperty('kiraya.url') ?: '').trim()
+def scramble = { String s ->
+    byte[] key = 'k1r4y4-r3nt-m4n4g3r'.getBytes('UTF-8')
+    byte[] b = s.getBytes('UTF-8')
+    StringBuilder sb = new StringBuilder()
+    for (int i = 0; i < b.length; i++) sb.append(String.format('%02x', (b[i] ^ key[(i * 7 + 3) % key.length]) & 0xff))
+    return sb.toString()
+}
+
+android {
+    namespace 'app.kiraya.rent'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'app.kiraya.rent'
+        minSdk 24
+        targetSdk 34
+        versionCode((System.getenv('GITHUB_RUN_NUMBER') ?: '1') as int)
+        versionName "1.0.${System.getenv('GITHUB_RUN_NUMBER') ?: '0'}"
+        buildConfigField 'String', 'S', "\"${scramble(serverUrl)}\""
+    }
+    buildFeatures { buildConfig true }
+
+    signingConfigs {
+        release {
+            def ks = System.getenv('KEYSTORE_FILE') ?: localProps.getProperty('keystore.file')
+            if (ks) {
+                storeFile file(ks)
+                storePassword System.getenv('KEYSTORE_PASSWORD') ?: localProps.getProperty('keystore.password')
+                keyAlias 'kiraya'
+                keyPassword System.getenv('KEYSTORE_PASSWORD') ?: localProps.getProperty('keystore.password')
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig signingConfigs.release.storeFile ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+    doFirst { if (!serverUrl) throw new GradleException('Server address missing: set the KIRAYA_URL secret (or kiraya.url in local.properties).') }
+}
