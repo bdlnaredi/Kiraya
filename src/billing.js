@@ -113,7 +113,7 @@ function setReading(billId, curr) {
 function tenantLedger(tenantId) {
   const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   const bills = db.prepare('SELECT * FROM bills WHERE tenant_id = ? ORDER BY period').all(tenantId);
-  const payments = db.prepare("SELECT * FROM payments WHERE tenant_id = ? AND status = 'confirmed' ORDER BY date, id").all(tenantId);
+  const payments = db.prepare("SELECT * FROM payments WHERE tenant_id = ? AND status = 'confirmed' AND COALESCE(purpose,'rent') = 'rent' ORDER BY date, id").all(tenantId);
   const paid = payments.reduce((a, p) => a + p.amount, 0);
   let pool = paid - (t.opening_balance || 0);
   const td = today(); const st = getSettings();
@@ -161,4 +161,12 @@ function applyLateFees() {
   return changed;
 }
 
-module.exports = { prevPeriod, nextPeriod, isAdvance, usagePeriod, dueDateFor, today, currentPeriod, generateBills, setReading, recalcBill, tenantLedger, applyLateFees, r2, addMonths };
+/** Security deposit: agreed, received (before Kiraya + deposit payments), still to collect, refunded, now held. */
+function depositInfo(t) {
+  const extra = db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE tenant_id = ? AND status = 'confirmed' AND purpose = 'deposit'").get(t.id).s;
+  const received = r2((t.deposit_paid || 0) + extra);
+  return { agreed: r2(t.deposit || 0), received, to_collect: r2(Math.max(0, (t.deposit || 0) - received)),
+    refunded: r2(t.deposit_refunded || 0), held: r2(Math.max(0, received - (t.deposit_refunded || 0))) };
+}
+
+module.exports = { depositInfo, prevPeriod, nextPeriod, isAdvance, usagePeriod, dueDateFor, today, currentPeriod, generateBills, setReading, recalcBill, tenantLedger, applyLateFees, r2, addMonths };

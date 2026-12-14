@@ -206,6 +206,7 @@ addColumn('expenses', 'staff_id', 'INTEGER REFERENCES staff(id) ON DELETE SET NU
 addColumn('expenses', 'period', 'TEXT');
 addColumn('expenses', 'created_by', "TEXT DEFAULT ''");
 addColumn('payments', 'received_by', "TEXT DEFAULT ''");
+addColumn('payments', 'purpose', "TEXT DEFAULT 'rent'"); // rent | deposit
 
 const PERMS = ['rent', 'tenants', 'repairs', 'salary', 'expenses'];
 

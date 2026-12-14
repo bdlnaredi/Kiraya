@@ -124,7 +124,7 @@ function unitLabel(unitId) {
 function tenantSummary(t) {
   const L = B.tenantLedger(t.id);
   const overdue = L.bills.filter((b) => b.status === 'overdue').reduce((a, b) => a + b.balance, 0);
-  return { ...t, unit_label: unitLabel(t.unit_id), balance: L.balance, overdue: B.r2(overdue) };
+  return { ...t, unit_label: unitLabel(t.unit_id), balance: L.balance, overdue: B.r2(overdue), dep: B.depositInfo(t) };
 }
 function reminderFor(t) {
   const s = getSettings(); const L = B.tenantLedger(t.id);
@@ -132,12 +132,14 @@ function reminderFor(t) {
   const lines = [`Namaste ${t.name},`];
   if (last) lines.push(`Your bill for ${last.period} is ${money(last.total)} (due ${last.due_date}).`);
   lines.push(`Total amount due: ${money(L.balance)}.`);
+  const dep = B.depositInfo(t);
+  if (dep.to_collect > 0) lines.push(`Security deposit still to pay: ${money(dep.to_collect)}.`);
   if (s.upi_id) lines.push(`Pay by UPI to ${s.upi_id}.`);
   lines.push('View your bill and pay in the Kiraya app.');
   lines.push(`- ${s.business_name}`);
   const text = lines.join('\n');
   const ph = '91' + normPhone(t.phone);
-  return { text, balance: L.balance, whatsapp: `https://wa.me/${ph}?text=${encodeURIComponent(text)}`, sms: `sms:+${ph}?body=${encodeURIComponent(text)}` };
+  return { text, balance: L.balance + (dep.to_collect || 0), whatsapp: `https://wa.me/${ph}?text=${encodeURIComponent(text)}`, sms: `sms:+${ph}?body=${encodeURIComponent(text)}` };
 }
 function saveImage(dataUrl) {
   if (!dataUrl) return null;
@@ -167,7 +169,7 @@ app.get('/api/dashboard', staffOrOwner, (req, res) => {
   const P = req.user.perms; const isOwner = req.user.role === 'owner';
   const send = res.json.bind(res);
   res.json = (d) => {
-    if (!P.includes('rent')) for (const k of ['billed', 'collected', 'outstanding', 'overdue', 'pending_payments', 'readings_pending', 'expiring', 'bills_generated']) delete d[k];
+    if (!P.includes('rent')) for (const k of ['billed', 'collected', 'outstanding', 'overdue', 'pending_payments', 'deposits_pending', 'readings_pending', 'expiring', 'bills_generated']) delete d[k];
     if (!P.includes('repairs')) d.open_tickets = [];
     if (!isOwner) { delete d.gdrive; if (!P.includes('expenses')) delete d.expenses; if (!P.includes('tenants')) d.vacant = []; }
     d.salaries_due = P.includes('salary') ? salariesDue() : [];
@@ -177,7 +179,7 @@ app.get('/api/dashboard', staffOrOwner, (req, res) => {
   const period = B.currentPeriod(); const td = B.today(); const ap = activePeriod();
   const tenants = db.prepare('SELECT * FROM tenants WHERE active = 1').all().map(tenantSummary);
   const billed = db.prepare('SELECT COALESCE(SUM(b.total),0) s FROM bills b WHERE period = ?').get(period).s;
-  const collected = db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE status='confirmed' AND substr(date,1,7) = ?").get(period).s;
+  const collected = db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE status='confirmed' AND COALESCE(purpose,'rent')='rent' AND substr(date,1,7) = ?").get(period).s;
   const expenses = db.prepare('SELECT COALESCE(SUM(amount),0) s FROM expenses WHERE substr(date,1,7) = ?').get(period).s;
   const in30 = B.addMonths(td, 1);
   res.json({
@@ -186,6 +188,7 @@ app.get('/api/dashboard', staffOrOwner, (req, res) => {
     outstanding: B.r2(tenants.reduce((a, t) => a + Math.max(0, t.balance), 0)),
     overdue: tenants.filter((t) => t.overdue > 0).sort((a, b) => b.overdue - a.overdue),
     tenant_count: tenants.length,
+    deposits_pending: tenants.filter((t) => t.dep.to_collect > 0).map((t) => ({ id: t.id, name: t.name, unit_label: t.unit_label, ...t.dep })),
     pending_payments: db.prepare("SELECT p.*, t.name FROM payments p JOIN tenants t ON t.id = p.tenant_id WHERE p.status='pending' ORDER BY p.created_at").all(),
     open_tickets: db.prepare("SELECT k.*, t.name AS tenant_name FROM tickets k LEFT JOIN tenants t ON t.id = k.tenant_id WHERE k.status IN ('open','in_progress') ORDER BY CASE k.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, k.created_at").all()
       .map((k) => ({ ...k, unit_label: unitLabel(k.unit_id) })),
@@ -257,7 +260,7 @@ app.get('/api/tenants/:id', can('rent', 'tenants'), wrap((req, res) => {
   if (!t) throw new Error('Tenant not found');
   const L = B.tenantLedger(t.id);
   res.json({
-    ...t, unit_label: unitLabel(t.unit_id), ledger: L,
+    ...t, unit_label: unitLabel(t.unit_id), ledger: L, dep: B.depositInfo(t),
     all_payments: db.prepare('SELECT * FROM payments WHERE tenant_id = ? ORDER BY date DESC, id DESC').all(t.id),
     tickets: db.prepare('SELECT * FROM tickets WHERE tenant_id = ? ORDER BY created_at DESC').all(t.id),
     has_login: !!db.prepare('SELECT 1 FROM users WHERE tenant_id = ?').get(t.id),
@@ -356,7 +359,7 @@ app.get('/api/bills/:id/pdf', anyUser, wrap(async (req, res) => {
   if (!b || !canSeeTenant(req, b.tenant_id)) throw new Error('Bill not found');
   const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(b.tenant_id);
   const bal = B.tenantLedger(t.id).balance;
-  const buf = await billPdf(b, t, unitLabel(t.unit_id), bal);
+  const buf = await billPdf(b, t, unitLabel(t.unit_id), bal, B.depositInfo(t).to_collect);
   res.type('pdf').set('Content-Disposition', `inline; filename="Bill-${b.period}-${t.name.replace(/[^\w]+/g, '_')}.pdf"`).send(buf);
 }));
 
@@ -369,8 +372,9 @@ app.get('/api/payments', can('rent'), (req, res) => {
 });
 app.post('/api/payments', can('rent'), wrap((req, res) => {
   const b = req.body; if (!b.tenant_id || !(num(b.amount) > 0)) throw new Error('Tenant and amount are required');
-  const id = db.prepare("INSERT INTO payments (tenant_id, amount, date, method, ref, note, status, submitted_by, received_by) VALUES (?,?,?,?,?,?,'confirmed',?,?)")
-    .run(b.tenant_id, num(b.amount), date(b.date) || B.today(), str(b.method) || 'cash', str(b.ref), str(b.note), req.user.role, who(req)).lastInsertRowid;
+  const purpose = b.purpose === 'deposit' ? 'deposit' : 'rent';
+  const id = db.prepare("INSERT INTO payments (tenant_id, amount, date, method, ref, note, status, submitted_by, received_by, purpose) VALUES (?,?,?,?,?,?,'confirmed',?,?,?)")
+    .run(b.tenant_id, num(b.amount), date(b.date) || B.today(), str(b.method) || 'cash', str(b.ref), str(b.note), req.user.role, who(req), purpose).lastInsertRowid;
   res.json({ id });
 }));
 app.post('/api/payments/:id/:action', can('rent'), wrap((req, res) => {
@@ -382,9 +386,13 @@ app.get('/api/payments/:id/pdf', anyUser, wrap(async (req, res) => {
   const p = db.prepare('SELECT * FROM payments WHERE id = ?').get(req.params.id);
   if (!p || !canSeeTenant(req, p.tenant_id) || p.status !== 'confirmed') throw new Error('Receipt not available');
   const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(p.tenant_id);
-  const L = B.tenantLedger(t.id);
-  const after = L.entries.find((e) => e.type === 'payment' && e.id === p.id);
-  const buf = await receiptPdf(p, t, unitLabel(t.unit_id), after ? after.balance : L.balance);
+  let buf;
+  if (p.purpose === 'deposit') buf = await receiptPdf(p, t, unitLabel(t.unit_id), B.depositInfo(t).to_collect, true);
+  else {
+    const L = B.tenantLedger(t.id);
+    const after = L.entries.find((e) => e.type === 'payment' && e.id === p.id);
+    buf = await receiptPdf(p, t, unitLabel(t.unit_id), after ? after.balance : L.balance);
+  }
   res.type('pdf').set('Content-Disposition', `inline; filename="Receipt-${p.id}.pdf"`).send(buf);
 }));
 
@@ -557,6 +565,8 @@ app.get('/api/my', auth('tenant'), (req, res) => {
   const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(req.user.tenant_id);
   const L = B.tenantLedger(t.id);
   res.json({
+    deposit: B.depositInfo(t),
+    deposit_upi_link: upiLink(s, B.depositInfo(t).to_collect, `Deposit ${t.name}`),
     tenant: { name: t.name, phone: t.phone, unit_label: unitLabel(t.unit_id), rent: t.rent, deposit: t.deposit, deposit_paid: t.deposit_paid, agreement_start: t.agreement_start, agreement_end: t.agreement_end, due_day: t.due_day, move_in: t.move_in },
     business: { rent_in_advance: B.isAdvance(s), default_due_day: Number(s.default_due_day) || 25, name: s.business_name, owner_name: s.owner_name, owner_phone: s.owner_phone, upi_id: s.upi_id, upi_name: s.upi_name },
     ledger: { balance: L.balance, bills: L.bills.slice().reverse(), entries: L.entries },
@@ -568,8 +578,8 @@ app.get('/api/my', auth('tenant'), (req, res) => {
 app.post('/api/my/payments', auth('tenant'), wrap((req, res) => {
   const b = req.body; if (!(num(b.amount) > 0)) throw new Error('Enter the amount you paid');
   if (str(b.ref).length < 4) throw new Error('Enter the UPI transaction / UTR number from your payment app');
-  const id = db.prepare("INSERT INTO payments (tenant_id, amount, date, method, ref, note, status, submitted_by) VALUES (?,?,?,?,?,?,'pending','tenant')")
-    .run(req.user.tenant_id, num(b.amount), date(b.date) || B.today(), 'upi', str(b.ref), str(b.note)).lastInsertRowid;
+  const id = db.prepare("INSERT INTO payments (tenant_id, amount, date, method, ref, note, status, submitted_by, purpose) VALUES (?,?,?,?,?,?,'pending','tenant',?)")
+    .run(req.user.tenant_id, num(b.amount), date(b.date) || B.today(), 'upi', str(b.ref), str(b.note), b.purpose === 'deposit' ? 'deposit' : 'rent').lastInsertRowid;
   res.json({ id });
 }));
 
@@ -582,14 +592,14 @@ app.get('/api/reports', owner, (req, res) => {
     months.push({
       period: p,
       billed: db.prepare('SELECT COALESCE(SUM(total),0) s FROM bills WHERE period = ?').get(p).s,
-      collected: db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE status='confirmed' AND substr(date,1,7)=?").get(p).s,
+      collected: db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE status='confirmed' AND COALESCE(purpose,'rent')='rent' AND substr(date,1,7)=?").get(p).s,
       expenses: db.prepare('SELECT COALESCE(SUM(amount),0) s FROM expenses WHERE substr(date,1,7)=?').get(p).s,
     });
   }
   const byCategory = db.prepare('SELECT category, SUM(amount) total FROM expenses WHERE substr(date,1,4)=? GROUP BY category ORDER BY total DESC').all(year);
   const byProperty = db.prepare(`SELECT p.name, COALESCE(SUM(pay.amount),0) collected FROM properties p
     LEFT JOIN units u ON u.property_id = p.id LEFT JOIN tenants t ON t.unit_id = u.id
-    LEFT JOIN payments pay ON pay.tenant_id = t.id AND pay.status='confirmed' AND substr(pay.date,1,4)=? GROUP BY p.id ORDER BY p.name`).all(year);
+    LEFT JOIN payments pay ON pay.tenant_id = t.id AND pay.status='confirmed' AND COALESCE(pay.purpose,'rent')='rent' AND substr(pay.date,1,4)=? GROUP BY p.id ORDER BY p.name`).all(year);
   res.json({ year, months, byCategory, byProperty });
 });
 function csv(rows) {
@@ -600,10 +610,10 @@ function csv(rows) {
 }
 app.get('/api/export/:kind', owner, (req, res) => {
   const q = {
-    payments: "SELECT p.id, p.date, t.name AS tenant, p.amount, p.method, p.ref, p.status, p.note FROM payments p JOIN tenants t ON t.id=p.tenant_id ORDER BY p.date",
+    payments: "SELECT p.id, p.date, t.name AS tenant, COALESCE(p.purpose,'rent') AS for_what, p.amount, p.method, p.ref, p.status, p.received_by, p.note FROM payments p JOIN tenants t ON t.id=p.tenant_id ORDER BY p.date",
     bills: 'SELECT b.period, t.name AS tenant, b.rent, b.elec_units, b.elec_amount, b.water, b.maintenance, b.other, b.late_fee, b.total, b.due_date FROM bills b JOIN tenants t ON t.id=b.tenant_id ORDER BY b.period, t.name',
     expenses: 'SELECT e.date, p.name AS property, e.category, e.amount, e.note FROM expenses e LEFT JOIN properties p ON p.id=e.property_id ORDER BY e.date',
-    tenants: 'SELECT id, name, phone, email, move_in, move_out, active, rent, deposit, deposit_paid, deposit_refunded, agreement_start, agreement_end FROM tenants ORDER BY name',
+    tenants: "SELECT t.id, t.name, t.phone, t.email, t.move_in, t.move_out, t.active, t.rent, t.deposit, t.deposit_paid + COALESCE((SELECT SUM(amount) FROM payments p WHERE p.tenant_id=t.id AND p.status='confirmed' AND p.purpose='deposit'),0) AS deposit_received, t.deposit_refunded, t.agreement_start, t.agreement_end FROM tenants t ORDER BY t.name",
   }[req.params.kind];
   if (!q) return res.status(404).end();
   res.type('text/csv').set('Content-Disposition', `attachment; filename="kiraya-${req.params.kind}.csv"`).send(csv(db.prepare(q).all()));

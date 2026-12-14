@@ -12,6 +12,9 @@ const niceDate = (d) => d ? new Date(d.replace(' ', 'T')).toLocaleDateString('en
 const initials = (n) => (n || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
 const dueText = (day, adv) => adv ? `due on ${day} of the month before (paid in advance)` : `due on ${day} of the month`;
 const prevMonth = (p) => { const [y, m] = p.split('-').map(Number); const d = new Date(y, m - 2, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
+const depRows = (d) => `<dt>Deposit agreed</dt><dd>${rs(d.agreed)}</dd><dt>Received</dt><dd>${rs(d.received)}</dd>
+  <dt>Still to collect</dt><dd class="${d.to_collect > 0 ? 'red' : 'green'}"><b>${d.to_collect > 0 ? rs(d.to_collect) : 'Nothing — fully paid'}</b></dd>
+  ${d.refunded ? `<dt>Refunded</dt><dd>${rs(d.refunded)}</dd>` : ''}<dt>Held now</dt><dd>${rs(d.held)}</dd>`;
 const pill = (s) => `<span class="pill ${esc(s)}">${esc(String(s).replace('_', ' '))}</span>`;
 
 const EXPENSE_CATS = ['Salary', 'Repair', 'Plumbing', 'Electrical', 'Painting', 'Cleaning', 'Property tax', 'Electricity bill', 'Water bill', 'Society / maintenance', 'Salary', 'Insurance', 'Loan / EMI', 'Other'];
@@ -181,7 +184,7 @@ async function ownerHome() {
       <div class="stat"><div class="k">Spent in ${monthName(d.period)}</div><div class="v">${rs(d.expenses)}</div><div class="hint">${d.tenant_count} tenants · ${d.vacant.length} vacant</div></div>
     </div>
     ${d.pending_payments.length ? `<div class="card"><h2>Payments to confirm <small>tenants say they paid</small></h2><ul class="list">${d.pending_payments.map((p) => `
-      <li><div class="main"><div class="t">${esc(p.name)} · ${rs(p.amount)}</div><div class="s">UTR ${esc(p.ref)} · ${niceDate(p.date)}</div></div>
+      <li><div class="main"><div class="t">${esc(p.name)} · ${rs(p.amount)}${p.purpose === 'deposit' ? ' (deposit)' : ''}</div><div class="s">UTR ${esc(p.ref)} · ${niceDate(p.date)}</div></div>
       <button class="btn small" data-rej="${p.id}">Reject</button><button class="btn small primary" data-conf="${p.id}">Confirm</button></li>`).join('')}</ul></div>` : ''}
     <div class="card"><h2>Overdue <small>${d.overdue.length} tenant${d.overdue.length === 1 ? '' : 's'}</small></h2>${d.overdue.length ? `<ul class="list">${d.overdue.map((t) => `
       <li class="tap" data-t="${t.id}"><div class="avatar">${esc(initials(t.name))}</div><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div>
@@ -189,6 +192,7 @@ async function ownerHome() {
     ${d.open_tickets.length ? `<div class="card"><h2>Repair requests <a class="btn small" href="#repairs">All</a></h2><ul class="list">${d.open_tickets.slice(0, 5).map((k) => `
       <li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${esc(k.tenant_name || '')} · ${esc(k.unit_label)} · ${niceDate(k.created_at)}</div></div>${pill(k.priority === 'normal' ? k.status : k.priority)}</li>`).join('')}</ul></div>` : ''}
     ${d.expiring.length ? `<div class="card"><h2>Agreements ending soon</h2><ul class="list">${d.expiring.map((t) => `<li class="tap" data-t="${t.id}"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div><div class="${t.agreement_end < todayStr() ? 'red' : ''}">${niceDate(t.agreement_end)}</div></li>`).join('')}</ul></div>` : ''}
+    ${depositCard(d)}
     ${salaryCard(d)}
     ${d.vacant.length ? `<div class="card"><h2>Vacant units</h2><ul class="list">${d.vacant.map((u) => `<li><div class="main"><div class="t">${esc(u.pname)} – ${esc(u.name)}</div><div class="s">Rent ${rs(u.rent)}</div></div><button class="btn small" data-addt="${u.id}">Add tenant</button></li>`).join('')}</ul></div>` : ''}
   `);
@@ -200,6 +204,12 @@ async function ownerHome() {
   $$('[data-addt]').forEach((b) => (b.onclick = () => tenantForm(null, Number(b.dataset.addt))));
 }
 
+function depositCard(d) {
+  if (!d.deposits_pending?.length) return '';
+  const tot = d.deposits_pending.reduce((a, x) => a + x.to_collect, 0);
+  return `<div class="card"><h2>Security deposits to collect <small>${rs(tot)}</small></h2><ul class="list">${d.deposits_pending.map((x) => `
+    <li class="tap" onclick="go('tenant/${x.id}')"><div class="main"><div class="t">${esc(x.name)}</div><div class="s">${esc(x.unit_label)} · received ${rs(x.received)} of ${rs(x.agreed)}</div></div><div class="amt red">${rs(x.to_collect)}</div></li>`).join('')}</ul></div>`;
+}
 function salaryCard(d) {
   if (!d.salaries_due?.length) return '';
   return `<div class="card"><h2>Salaries to pay · ${monthName(d.salaries_due[0].period)} <a class="btn small" href="#staff">Staff</a></h2><ul class="list">${d.salaries_due.map((st) => `
@@ -215,6 +225,7 @@ function staffHome(d) {
     ${d.pending_payments.length ? `<div class="card"><h2>UPI payments to check</h2><a class="btn" href="#payments">${d.pending_payments.length} waiting</a></div>` : ''}
     <div class="card"><h2>Overdue</h2>${d.overdue.length ? `<ul class="list">${d.overdue.map((t) => `<li class="tap" onclick="go('tenant/${t.id}')"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div><div class="amt red">${rs(t.overdue)}</div></li>`).join('')}</ul>` : '<div class="muted">Nobody is overdue</div>'}</div>` : ''}
     ${can('repairs') ? `<div class="card"><h2>Open repair requests</h2>${d.open_tickets.length ? `<ul class="list">${d.open_tickets.map((k) => `<li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${esc(k.tenant_name || '')} · ${esc(k.unit_label)}</div></div>${pill(k.priority === 'normal' ? k.status : k.priority)}</li>`).join('')}</ul>` : '<div class="muted">No open requests</div>'}</div>` : ''}
+    ${can('rent') ? depositCard(d) : ''}
     ${salaryCard(d)}`);
 }
 
@@ -227,7 +238,7 @@ async function tenantsPage() {
     view(`<input id="q" type="search" placeholder="Search name, phone or unit" style="margin-bottom:12px">
       <div class="card" style="padding:4px 14px"><ul class="list" id="tl">${list.map((t) => `
       <li class="tap" data-id="${t.id}" data-s="${esc((t.name + ' ' + t.phone + ' ' + t.unit_label).toLowerCase())}"><div class="avatar">${esc(initials(t.name))}</div>
-      <div class="main"><div class="t">${esc(t.name)} ${t.active ? '' : pill('moved out')}</div><div class="s">${esc(t.unit_label || 'No unit')} · Rent ${rs(t.rent)}</div></div>
+      <div class="main"><div class="t">${esc(t.name)} ${t.active ? '' : pill('moved out')}</div><div class="s">${esc(t.unit_label || 'No unit')} · Rent ${rs(t.rent)}${t.active && t.dep.to_collect > 0 ? ` · <span class="red">Deposit due ${rs(t.dep.to_collect)}</span>` : ''}</div></div>
       <div class="amt ${t.overdue > 0 ? 'red' : t.balance > 0 ? '' : 'green'}">${t.balance > 0 ? rs(t.balance) : t.balance < 0 ? rs(-t.balance) + ' adv' : 'Clear'}</div></li>`).join('') || '<li class="empty">No tenants yet</li>'}</ul></div>
       ${can('tenants') ? '<button class="btn primary fab" id="addt">+ Add tenant</button>' : ''}`);
     $('#q').oninput = (e) => { const q = e.target.value.toLowerCase(); $$('#tl li[data-s]').forEach((li) => (li.hidden = !li.dataset.s.includes(q))); };
@@ -261,7 +272,7 @@ async function tenantForm(t, unitId) {
         { name: 'elec_metered', label: 'Bill by sub-meter reading', type: 'checkbox', full: true },
         { name: 'elec_rate', label: '₹ per unit', type: 'number', hint: 'Blank = default in Settings' }, { name: 'last_reading', label: 'Current meter reading', type: 'number' } ] },
       { legend: 'Deposit & agreement', cols: true, fields: [
-        { name: 'deposit', label: 'Security deposit ₹', type: 'number' }, { name: 'deposit_paid', label: 'Deposit received ₹', type: 'number' },
+        { name: 'deposit', label: 'Security deposit ₹', type: 'number' }, { name: 'deposit_paid', label: 'Deposit already received ₹', type: 'number', hint: 'Paid before. Later part-payments: use “Receive deposit”' },
         { name: 'agreement_start', label: 'Agreement from', type: 'date' }, { name: 'agreement_end', label: 'Agreement till', type: 'date' } ] },
       { name: 'opening_balance', label: 'Old dues before using Kiraya ₹', type: 'number', hint: 'Leave 0 for a new tenant' },
       { name: 'notes', label: 'Notes', type: 'textarea' },
@@ -291,9 +302,10 @@ async function tenantPage(id) {
   const ph = t.phone;
   view(`
     <div class="stats"><div class="stat hero"><div class="k">${L.balance >= 0 ? 'Amount due' : 'Advance paid'} · ${esc(t.unit_label || 'No unit')}</div><div class="v">${rs(Math.abs(L.balance))}</div>
+      ${t.dep.to_collect > 0 ? `<div class="k" style="margin-top:4px">Security deposit still to collect: <b style="color:#fff">${rs(t.dep.to_collect)}</b> (of ${rs(t.dep.agreed)})</div>` : t.dep.agreed ? `<div class="k" style="margin-top:4px">Deposit held: ${rs(t.dep.held)}</div>` : ''}
       ${t.active ? '' : `<div class="hint" style="color:#fff">Moved out ${niceDate(t.move_out)}</div>`}</div></div>
     <div class="actions" style="margin:-2px 0 14px">
-      ${can('rent') ? `<button class="btn primary" id="pay">Record payment</button>
+      ${can('rent') ? `<button class="btn primary" id="pay">Record payment</button>${t.active && t.dep.to_collect > 0 ? '<button class="btn" id="depr">Receive deposit</button>' : ''}
       <a class="btn wa" target="_blank" href="${esc(t.reminder.whatsapp)}">WhatsApp</a><a class="btn" href="${esc(t.reminder.sms)}">SMS</a>` : ''}<a class="btn" href="tel:+91${esc(ph)}">Call</a>
     </div>
     <div class="seg" id="seg"><button data-s="ledger" class="on">Ledger</button><button data-s="bills">Bills</button><button data-s="payments">Payments</button><button data-s="repairs">Repairs</button><button data-s="info">Details</button></div>
@@ -303,8 +315,8 @@ async function tenantPage(id) {
       <div class="amt ${e.credit ? 'green' : ''}">${e.credit ? '−' + rs(e.credit) : '+' + rs(e.debit)}</div></li>`).join('') || '<li class="empty">Nothing yet</li>'}</ul></div>`,
     bills: () => `<div class="card" style="padding:4px 14px"><ul class="list">${L.bills.slice().reverse().map((b) => `<li class="tap" data-bill="${b.id}"><div class="main"><div class="t">${monthName(b.period)} ${pill(b.status)}</div>
       <div class="s">Rent ${rs(b.rent)}${b.elec_amount ? ' · Elec ' + rs(b.elec_amount) : ''}${b.late_fee ? ' · Late ' + rs(b.late_fee) : ''} · Due ${niceDate(b.due_date)}</div></div><div class="amt">${rs(b.total)}</div></li>`).join('') || '<li class="empty">No bills yet</li>'}</ul></div>`,
-    payments: () => `<div class="card" style="padding:4px 14px"><ul class="list">${t.all_payments.map((p) => `<li><div class="main"><div class="t">${rs(p.amount)} ${p.status !== 'confirmed' ? pill(p.status) : ''}</div>
-      <div class="s">${niceDate(p.date)} · ${esc(p.method.toUpperCase())}${p.ref ? ' · ' + esc(p.ref) : ''}${p.note ? ' · ' + esc(p.note) : ''}</div></div>
+    payments: () => `<div class="card" style="padding:4px 14px"><ul class="list">${t.all_payments.map((p) => `<li><div class="main"><div class="t">${rs(p.amount)} ${p.purpose === 'deposit' ? '<span class="pill partial">deposit</span>' : ''} ${p.status !== 'confirmed' ? pill(p.status) : ''}</div>
+      <div class="s">${niceDate(p.date)} · ${esc(p.method.toUpperCase())}${p.ref ? ' · ' + esc(p.ref) : ''}${p.received_by ? ' · by ' + esc(p.received_by) : ''}${p.note ? ' · ' + esc(p.note) : ''}</div></div>
       ${p.status === 'confirmed' ? `<a class="btn small" target="_blank" href="/api/payments/${p.id}/pdf">Receipt</a>` : ''}
       ${p.status === 'pending' ? `<button class="btn small primary" data-conf="${p.id}">Confirm</button>` : ''}${isOwner() ? `<button class="btn small danger" data-del="${p.id}">✕</button>` : ''}</li>`).join('') || '<li class="empty">No payments yet</li>'}</ul></div>`,
     repairs: () => `<div class="card" style="padding:4px 14px"><ul class="list">${t.tickets.map((k) => `<li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${niceDate(k.created_at)} · ${esc(k.category)}</div></div>${pill(k.status)}</li>`).join('') || '<li class="empty">No repair requests</li>'}</ul></div>`,
@@ -314,7 +326,7 @@ async function tenantPage(id) {
       <dt>Rent increase</dt><dd>${t.hike_pct ? `${t.hike_pct}% every ${t.hike_months} months (last ${niceDate(t.rent_revised_on)})` : 'None'}</dd>
       <dt>Water / Maint.</dt><dd>${rs(t.water_charge)} / ${rs(t.maintenance_charge)}</dd>
       <dt>Electricity</dt><dd>${t.elec_metered ? `Meter, last reading ${t.last_reading}${t.elec_rate != null ? ` @ ₹${t.elec_rate}` : ''}` : 'Not billed'}</dd>
-      <dt>Deposit</dt><dd>${rs(t.deposit)} (received ${rs(t.deposit_paid)})${t.deposit_refunded ? `<br>Refunded ${rs(t.deposit_refunded)}` : ''}</dd>${t.deposit_note ? `<dt>Deposit note</dt><dd>${esc(t.deposit_note)}</dd>` : ''}
+      ${depRows(t.dep)}${t.deposit_note ? `<dt>Deposit note</dt><dd>${esc(t.deposit_note)}</dd>` : ''}
       <dt>Agreement</dt><dd>${niceDate(t.agreement_start) || '—'} → ${niceDate(t.agreement_end) || '—'}</dd>${t.notes ? `<dt>Notes</dt><dd>${esc(t.notes)}</dd>` : ''}</dl>
       ${can('tenants') ? `<div class="actions"><button class="btn" id="edit">Edit</button><button class="btn" id="pin">${t.has_login ? 'New login PIN' : 'Give login'}</button>
       ${t.active ? '<button class="btn danger" id="mo">Move out</button>' : isOwner() ? '<button class="btn danger" id="delt">Delete for ever</button>' : ''}</div>` : ''}</div>`,
@@ -326,29 +338,31 @@ async function tenantPage(id) {
     $$('[data-del]').forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this payment entry?', 'Delete')) { await api('/api/payments/' + b.dataset.del, { method: 'DELETE' }); route(); } }));
     $('#edit') && ($('#edit').onclick = () => tenantForm(t));
     $('#pin') && ($('#pin').onclick = async () => { const r = await api(`/api/tenants/${t.id}/pin`, { method: 'POST' }); showPin(t.id, t.name, t.phone, r.pin); });
-    $('#mo') && ($('#mo').onclick = () => formModal({ title: `Move out ${t.name}`, submit: 'Move out', values: { move_out: todayStr(), deposit_refunded: Math.max(0, t.deposit_paid - Math.max(0, L.balance)) },
-      extra: `<p class="hint">Dues right now: ${rs(L.balance)}. Deposit received: ${rs(t.deposit_paid)}. Suggested refund = deposit minus dues.</p>`,
+    $('#mo') && ($('#mo').onclick = () => formModal({ title: `Move out ${t.name}`, submit: 'Move out', values: { move_out: todayStr(), deposit_refunded: Math.max(0, t.dep.held - Math.max(0, L.balance)) },
+      extra: `<p class="hint">Rent dues right now: ${rs(L.balance)}. Deposit held: ${rs(t.dep.held)}${t.dep.to_collect ? ` (${rs(t.dep.to_collect)} of the deposit was never paid)` : ''}. Suggested refund = deposit held minus dues.</p>`,
       fields: [{ name: 'move_out', label: 'Move-out date', type: 'date' }, { name: 'deposit_refunded', label: 'Deposit refunded ₹', type: 'number' }, { name: 'deposit_note', label: 'Deductions / note', type: 'textarea', ph: 'e.g. ₹1,500 kept for painting' }],
       onSubmit: async (d) => { await api(`/api/tenants/${t.id}/moveout`, { body: d }); closeModal(); toast('Moved out — unit is now vacant'); route(); } }));
     $('#delt') && ($('#delt').onclick = async () => { if (await confirmBox(`Delete ${t.name} and all their bills and payments? This can't be undone.`, 'Delete')) { await api('/api/tenants/' + t.id, { method: 'DELETE' }); go('tenants'); } });
   };
   $$('#seg button').forEach((b) => (b.onclick = () => show(b.dataset.s)));
   $('#pay') && ($('#pay').onclick = () => paymentForm(t.id, Math.max(0, L.balance)));
+  $('#depr') && ($('#depr').onclick = () => paymentForm(t.id, t.dep.to_collect, null, 'deposit'));
   show('ledger');
 }
 
-function paymentForm(tenantId, amount, tenants) {
+function paymentForm(tenantId, amount, tenants, purpose = 'rent') {
   formModal({
-    title: 'Record payment', submit: 'Save payment',
-    values: { tenant_id: tenantId || '', amount: amount || '', date: todayStr(), method: 'cash' },
+    title: purpose === 'deposit' ? 'Receive security deposit' : 'Record payment', submit: 'Save payment',
+    values: { tenant_id: tenantId || '', amount: amount || '', date: todayStr(), method: 'cash', purpose },
     fields: [
-      ...(tenants ? [{ name: 'tenant_id', label: 'Tenant', type: 'select', options: [['', 'Choose…'], ...tenants.map((t) => [t.id, `${t.name} — due ${rs(t.balance)}`])] }] : []),
+      ...(tenants ? [{ name: 'tenant_id', label: 'Tenant', type: 'select', options: [['', 'Choose…'], ...tenants.map((t) => [t.id, `${t.name} — rent due ${rs(t.balance)}${t.dep.to_collect > 0 ? ', deposit due ' + rs(t.dep.to_collect) : ''}`])] },
+        { name: 'purpose', label: 'Money is for', type: 'select', options: [['rent', 'Rent & bills'], ['deposit', 'Security deposit']] }] : []),
       { name: 'amount', label: 'Amount received ₹', type: 'number', req: true }, { name: 'date', label: 'Date', type: 'date' },
       { name: 'method', label: 'Mode', type: 'select', options: [['cash', 'Cash'], ['upi', 'UPI'], ['bank', 'Bank transfer'], ['cheque', 'Cheque'], ['adjust', 'Adjusted from deposit']] },
       { name: 'ref', label: 'UTR / cheque no. (optional)' }, { name: 'note', label: 'Note (optional)' },
     ],
     onSubmit: async (d) => {
-      if (!tenants) d.tenant_id = tenantId;
+      if (!tenants) { d.tenant_id = tenantId; d.purpose = purpose; }
       const r = await api('/api/payments', { body: d }); closeModal();
       const s = openModal(`<h3>Payment saved</h3><div class="actions"><a class="btn" target="_blank" href="/api/payments/${r.id}/pdf">Open receipt</a><button class="btn primary" style="flex:1" id="ok">Done</button></div>`);
       $('#ok', s).onclick = () => { closeModal(); route(); };
@@ -416,7 +430,7 @@ async function paymentsPage() {
   const tot = list.filter((p) => p.status === 'confirmed').reduce((a, p) => a + p.amount, 0);
   view(`<div class="seg"><button data-p="pending" class="${PAY_TAB === 'pending' ? 'on' : ''}">To confirm</button><button data-p="month" class="${PAY_TAB === 'month' ? 'on' : ''}">This month</button><button data-p="all" class="${PAY_TAB === 'all' ? 'on' : ''}">All</button></div>
     ${PAY_TAB !== 'pending' ? `<div class="stat" style="margin-bottom:12px"><div class="k">Received</div><div class="v green">${rs(tot)}</div></div>` : ''}
-    <div class="card" style="padding:4px 14px"><ul class="list">${list.map((p) => `<li><div class="main"><div class="t">${esc(p.name)} · ${rs(p.amount)} ${p.status !== 'confirmed' ? pill(p.status) : ''}</div>
+    <div class="card" style="padding:4px 14px"><ul class="list">${list.map((p) => `<li><div class="main"><div class="t">${esc(p.name)} · ${rs(p.amount)} ${p.purpose === 'deposit' ? '<span class="pill partial">deposit</span>' : ''} ${p.status !== 'confirmed' ? pill(p.status) : ''}</div>
       <div class="s">${niceDate(p.date)} · ${esc(p.method.toUpperCase())}${p.ref ? ' · ' + esc(p.ref) : ''}${p.submitted_by === 'tenant' ? ' · sent by tenant' : p.received_by ? ' · collected by ' + esc(p.received_by) : ''}</div></div>
       ${p.status === 'pending' ? `<button class="btn small" data-rej="${p.id}">Reject</button><button class="btn small primary" data-conf="${p.id}">Confirm</button>` : p.status === 'confirmed' ? `<a class="btn small" target="_blank" href="/api/payments/${p.id}/pdf">Receipt</a>` : ''}</li>`).join('') ||
       `<li class="empty">${PAY_TAB === 'pending' ? 'No payments waiting. When a tenant pays by UPI and sends the UTR, it shows here for you to check in your bank app.' : 'No payments'}</li>`}</ul></div>
@@ -738,7 +752,10 @@ async function myHome() {
       <img class="qr" src="/api/upi-qr?amount=${bal}&note=${encodeURIComponent('Rent ' + m.tenant.name)}" alt="UPI QR code">
       <p style="text-align:center;margin:4px 0">UPI ID: <b>${esc(m.business.upi_id)}</b> <button class="btn small" id="cpupi">Copy</button></p>
       <button class="btn block" id="paid" style="margin-top:10px">I've paid — tell owner</button></div>` : ''}
-    ${pending.length ? `<div class="card"><h2>Waiting for owner to confirm</h2><ul class="list">${pending.map((p) => `<li><div class="main"><div class="t">${rs(p.amount)}</div><div class="s">UTR ${esc(p.ref)} · ${niceDate(p.date)}</div></div>${pill('pending')}</li>`).join('')}</ul></div>` : ''}
+    ${m.deposit.to_collect > 0 ? `<div class="card"><h2>Security deposit <small class="red">${rs(m.deposit.to_collect)} still to pay</small></h2>
+      <dl class="kv">${depRows(m.deposit)}</dl>
+      ${m.business.upi_id ? `<div class="actions"><a class="btn primary" href="${esc(m.deposit_upi_link)}">Pay ${rs(m.deposit.to_collect)} deposit with UPI</a><button class="btn" id="dpaid">I've paid the deposit</button></div>` : ''}</div>` : ''}
+    ${pending.length ? `<div class="card"><h2>Waiting for owner to confirm</h2><ul class="list">${pending.map((p) => `<li><div class="main"><div class="t">${rs(p.amount)}${p.purpose === 'deposit' ? ' · deposit' : ''}</div><div class="s">UTR ${esc(p.ref)} · ${niceDate(p.date)}</div></div>${pill('pending')}</li>`).join('')}</ul></div>` : ''}
     ${last ? `<div class="card"><h2>${monthName(last.period)} bill ${pill(last.status)}</h2><dl class="kv"><dt>Rent for ${monthName(last.period)}</dt><dd>${rs(last.rent)}</dd>
       ${last.elec_rate ? `<dt>Electricity used in ${monthName(last.usage_period)} (${last.elec_curr == null ? 'reading pending' : last.elec_units + ' units'})</dt><dd>${rs(last.elec_amount)}</dd>` : ''}${last.water ? `<dt>Water</dt><dd>${rs(last.water)}</dd>` : ''}
       ${last.maintenance ? `<dt>Maintenance</dt><dd>${rs(last.maintenance)}</dd>` : ''}${last.other ? `<dt>${esc(last.other_note || 'Other')}</dt><dd>${rs(last.other)}</dd>` : ''}${last.late_fee ? `<dt>Late fee</dt><dd class="red">${rs(last.late_fee)}</dd>` : ''}
@@ -747,6 +764,10 @@ async function myHome() {
       ${m.business.owner_phone ? `<a class="btn small" href="tel:+91${esc(m.business.owner_phone)}">Call</a><a class="btn small wa" target="_blank" href="https://wa.me/91${esc(m.business.owner_phone)}">WhatsApp</a>` : ''}</div>
       <div class="actions"><button class="btn block" onclick="go('repairs')">🔧 Report a problem in my unit</button></div></div>`);
   $('#cpupi') && ($('#cpupi').onclick = () => { navigator.clipboard?.writeText(m.business.upi_id); toast('UPI ID copied'); });
+  $('#dpaid') && ($('#dpaid').onclick = () => formModal({ title: 'Tell owner you paid the deposit', submit: 'Send', values: { amount: m.deposit.to_collect, date: todayStr() },
+    extra: '<p class="hint">Find the UTR / UPI Ref. No. (12 digits) in your payment app under the payment details.</p>',
+    fields: [{ name: 'amount', label: 'Deposit amount paid ₹', type: 'number', req: true }, { name: 'ref', label: 'UTR / UPI reference number', req: true, ph: '12-digit number' }, { name: 'date', label: 'Paid on', type: 'date' }],
+    onSubmit: async (d) => { await api('/api/my/payments', { body: { ...d, purpose: 'deposit' } }); closeModal(); toast('Sent — owner will confirm'); route(); } }));
   $('#paid') && ($('#paid').onclick = () => formModal({ title: 'Tell owner you paid', submit: 'Send', values: { amount: bal, date: todayStr() },
     extra: '<p class="hint">Find the UTR / UPI Ref. No. (12 digits) in your payment app under the payment details.</p>',
     fields: [{ name: 'amount', label: 'Amount paid ₹', type: 'number', req: true }, { name: 'ref', label: 'UTR / UPI reference number', req: true, ph: '12-digit number' }, { name: 'date', label: 'Paid on', type: 'date' }, { name: 'note', label: 'Note (optional)' }],
@@ -758,7 +779,7 @@ async function myBills() {
   const secs = {
     b: () => `<div class="card" style="padding:4px 14px"><ul class="list">${m.ledger.bills.map((b) => `<li><div class="main"><div class="t">${monthName(b.period)} ${pill(b.status)}</div><div class="s">Due ${niceDate(b.due_date)}${b.balance > 0 && b.balance < b.total ? ' · left ' + rs(b.balance) : ''}</div></div>
       <div class="amt">${rs(b.total)}</div><a class="btn small" target="_blank" href="/api/bills/${b.id}/pdf">PDF</a></li>`).join('') || '<li class="empty">No bills yet</li>'}</ul></div>`,
-    p: () => `<div class="card" style="padding:4px 14px"><ul class="list">${m.payments.map((p) => `<li><div class="main"><div class="t">${rs(p.amount)} ${p.status !== 'confirmed' ? pill(p.status) : ''}</div><div class="s">${niceDate(p.date)} · ${esc(p.method.toUpperCase())}${p.ref ? ' · ' + esc(p.ref) : ''}</div></div>
+    p: () => `<div class="card" style="padding:4px 14px"><ul class="list">${m.payments.map((p) => `<li><div class="main"><div class="t">${rs(p.amount)} ${p.purpose === 'deposit' ? '<span class="pill partial">deposit</span>' : ''} ${p.status !== 'confirmed' ? pill(p.status) : ''}</div><div class="s">${niceDate(p.date)} · ${esc(p.method.toUpperCase())}${p.ref ? ' · ' + esc(p.ref) : ''}</div></div>
       ${p.status === 'confirmed' ? `<a class="btn small" target="_blank" href="/api/payments/${p.id}/pdf">Receipt</a>` : ''}</li>`).join('') || '<li class="empty">No payments yet</li>'}</ul></div>`,
   };
   const show = (k) => { $$('[data-s]').forEach((b) => b.classList.toggle('on', b.dataset.s === k)); $('#sec').innerHTML = secs[k](); };
@@ -774,7 +795,7 @@ async function myRepairs() {
 async function myAccount() {
   const m = await loadMy(); const t = m.tenant; setTop('My account');
   view(`<div class="card"><dl class="kv"><dt>Name</dt><dd>${esc(t.name)}</dd><dt>Mobile</dt><dd>${esc(t.phone)}</dd><dt>Unit</dt><dd>${esc(t.unit_label)}</dd><dt>Moved in</dt><dd>${niceDate(t.move_in) || '—'}</dd>
-    <dt>Rent</dt><dd>${rs(t.rent)} / month, ${dueText(t.due_day || m.business.default_due_day, m.business.rent_in_advance)}</dd><dt>Security deposit</dt><dd>${rs(t.deposit)} (paid ${rs(t.deposit_paid)})</dd>
+    <dt>Rent</dt><dd>${rs(t.rent)} / month, ${dueText(t.due_day || m.business.default_due_day, m.business.rent_in_advance)}</dd>${depRows(m.deposit)}
     <dt>Agreement</dt><dd>${niceDate(t.agreement_start) || '—'} → ${niceDate(t.agreement_end) || '—'}</dd></dl></div>
     <div class="card"><div class="actions"><button class="btn" id="pw">Change PIN</button><button class="btn danger" id="lo">Log out</button></div></div>`);
   $('#pw').onclick = changePassword; $('#lo').onclick = logout;

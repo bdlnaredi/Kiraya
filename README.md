@@ -19,6 +19,7 @@ A self-hosted app to track and collect rent from tenants. The server runs in Doc
 - **Staff logins**: give any staff member their own login (mobile number and a 6-digit PIN), and tick what they may do: rent collection, tenants, repairs, salaries, expenses. Payments they collect show "collected by" with their name. Only the owner can change settings, see reports, delete entries or manage backups
 - **Google Drive backup**: an automatic backup every night or weekly, of all data plus repair photos, to a *Kiraya Backups* folder in your Drive. It keeps the last 30 backups (you can change this), and you can restore any backup with one tap
 - **Expenses** (repairs, property tax, electricity bills…) and **reports** (month-by-month collected vs spent, by building and by category)
+- **Security deposit**: shows the deposit agreed, received, **still to collect**, refunded and held, and works out the amount still to collect automatically. Use **Receive deposit** for part-payments, each with a receipt; tenants can also pay the remaining deposit by UPI. Deposits still to collect appear on the home screen, on rent bills and in reminders. Deposit money is kept separate from rent
 - Move-out with deposit refund and deductions, ledger per tenant, CSV exports, full backup download
 - Alerts on the home screen for overdue tenants, readings still to enter, agreements ending within a month, and vacant units
 

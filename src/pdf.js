@@ -32,7 +32,7 @@ function toBuffer(doc) {
   return new Promise((resolve) => { const c = []; doc.on('data', (d) => c.push(d)); doc.on('end', () => resolve(Buffer.concat(c))); doc.end(); });
 }
 
-async function billPdf(bill, tenant, unitLabel, balance) {
+async function billPdf(bill, tenant, unitLabel, balance, depositDue) {
   const s = getSettings();
   const { usagePeriod } = require('./billing');
   const mn = (p) => { const [y, m] = p.split('-'); return new Date(y, m - 1, 1).toLocaleString('en-IN', { month: 'short', year: 'numeric' }); };
@@ -50,6 +50,7 @@ async function billPdf(bill, tenant, unitLabel, balance) {
   d.moveTo(50, d.y).lineTo(545, d.y).strokeColor('#ccc').stroke(); d.moveDown(0.4);
   row(d, 'Bill total', money(bill.total), true);
   if (balance != null) row(d, 'Total outstanding (all months)', money(balance), true);
+  if (depositDue > 0) row(d, 'Security deposit still to pay', money(depositDue), true);
   const pay = balance != null && balance > 0 ? balance : bill.total;
   const link = upiLink(s, pay, `Rent ${bill.period} ${tenant.name}`);
   if (link) {
@@ -64,15 +65,15 @@ async function billPdf(bill, tenant, unitLabel, balance) {
   return toBuffer(d);
 }
 
-async function receiptPdf(p, tenant, unitLabel, balance) {
+async function receiptPdf(p, tenant, unitLabel, balance, isDeposit) {
   const s = getSettings();
   const d = new PDFDocument({ size: 'A4', margin: 50 });
-  header(d, s, `Payment Receipt #${p.id}`);
+  header(d, s, `${isDeposit ? 'Security Deposit' : 'Payment'} Receipt #${p.id}`);
   row(d, 'Received from', tenant.name); row(d, 'Phone', tenant.phone); row(d, 'Unit', unitLabel || '-');
   row(d, 'Date', p.date); row(d, 'Mode', p.method.toUpperCase() + (p.ref ? `  (Ref: ${p.ref})` : ''));
   if (p.note) row(d, 'Note', p.note);
   d.moveDown(0.5); row(d, 'Amount received', money(p.amount), true);
-  if (balance != null) row(d, 'Balance outstanding after this', money(balance), true);
+  if (balance != null) row(d, isDeposit ? 'Deposit still to pay' : 'Balance outstanding after this', money(balance), true);
   d.moveDown(2).fontSize(10).font('Helvetica').text(`For ${s.business_name}`, { align: 'right' });
   d.moveDown(1).fontSize(9).fillColor('#777').text(s.receipt_footer || '', 50);
   return toBuffer(d);
