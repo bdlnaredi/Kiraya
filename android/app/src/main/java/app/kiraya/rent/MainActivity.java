@@ -50,6 +50,7 @@ public class MainActivity extends Activity {
     private String base = "";
     private String host = "";
     private ValueCallback<Uri[]> fileCallback;
+    private File cameraFile;
     private boolean offline = false;
     private boolean clearHistoryOnLoad = false;
 
@@ -110,6 +111,8 @@ public class MainActivity extends Activity {
 
     private static boolean isFile(String path) {
         return path != null && (path.matches("/api/(bills|payments)/\\d+/pdf")
+                || path.matches("/api/profile/(tenant|staff)/\\d+/pdf")
+                || (path.startsWith("/uploads/") && path.toLowerCase().endsWith(".pdf"))
                 || path.startsWith("/api/export/") || path.equals("/api/backup"));
     }
 
@@ -153,11 +156,27 @@ public class MainActivity extends Activity {
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
             if (fileCallback != null) fileCallback.onReceiveValue(null);
             fileCallback = cb;
+            boolean pdf = false;
+            for (String t : params.getAcceptTypes()) if (t != null && t.contains("pdf")) pdf = true;
             Intent pick = new Intent(Intent.ACTION_GET_CONTENT);
             pick.addCategory(Intent.CATEGORY_OPENABLE);
-            pick.setType("image/*");
+            if (pdf) {
+                pick.setType("*/*");
+                pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/*", "application/pdf" });
+            } else pick.setType("image/*");
+            Intent chooser = Intent.createChooser(pick, pdf ? "Choose a photo or PDF" : "Choose a photo");
+            // Offer the camera too (photo is written into the app's own private folder)
             try {
-                startActivityForResult(Intent.createChooser(pick, "Choose a photo"), PICK_PHOTO);
+                cameraFile = new File(FilesProvider.dir(MainActivity.this), "camera-" + System.currentTimeMillis() + ".jpg");
+                Intent cam = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+                Uri out = FilesProvider.uriFor(cameraFile);
+                cam.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, out);
+                cam.setClipData(ClipData.newRawUri("photo", out));
+                cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if (cam.resolveActivity(getPackageManager()) != null) chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, new Intent[] { cam });
+            } catch (Exception ignored) { cameraFile = null; }
+            try {
+                startActivityForResult(chooser, PICK_PHOTO);
             } catch (ActivityNotFoundException e) {
                 fileCallback.onReceiveValue(null);
                 fileCallback = null;
@@ -322,7 +341,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == PICK_PHOTO && fileCallback != null) {
-            Uri[] r = (result == RESULT_OK && data != null && data.getData() != null) ? new Uri[] { data.getData() } : null;
+            Uri[] r = null;
+            if (result == RESULT_OK) {
+                if (data != null && data.getData() != null) r = new Uri[] { data.getData() };
+                else if (cameraFile != null && cameraFile.exists() && cameraFile.length() > 0) r = new Uri[] { FilesProvider.uriFor(cameraFile) };
+            }
+            cameraFile = null;
             fileCallback.onReceiveValue(r);
             fileCallback = null;
             return;

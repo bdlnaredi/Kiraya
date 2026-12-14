@@ -55,7 +55,7 @@ main { max-width: 760px; margin: 0 auto; padding: 14px; }
 .avatar { width: 38px; height: 38px; border-radius: 50%; background: var(--brand-2); color: var(--brand); display: grid; place-items: center; font-weight: 700; flex: none; }
 
 .pill { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--line); color: var(--ink); text-transform: capitalize; }
-.pill.paid, .pill.confirmed, .pill.resolved, .pill.closed { background: var(--green-2); color: var(--green); }
+.pill.paid, .pill.confirmed, .pill.resolved, .pill.closed, .pill.verified, .pill.connected { background: var(--green-2); color: var(--green); }
 .pill.overdue, .pill.rejected, .pill.urgent { background: var(--red-2); color: var(--red); }
 .pill.due, .pill.pending, .pill.open, .pill.high { background: var(--amber-2); color: var(--amber); }
 .pill.partial, .pill.in_progress { background: var(--blue-2); color: var(--blue); }
@@ -112,3 +112,17 @@ table.tbl th { color: var(--muted); font-weight: 600; font-size: 12.5px; }
 .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin-top: 8px; }
 .bar > i { display: block; height: 100%; background: var(--brand); }
 .fab { position: fixed; right: 18px; bottom: calc(var(--tabs-h) + 18px + env(safe-area-inset-bottom)); z-index: 6; border-radius: 999px; box-shadow: 0 4px 14px rgba(0,0,0,.25); padding: 12px 18px; }
+.avatar { overflow: hidden; position: relative; }
+.avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.vtick { position: absolute; right: -2px; bottom: -2px; width: 16px; height: 16px; border-radius: 50%; background: var(--green); color: #fff; font-size: 10px; display: grid; place-items: center; border: 2px solid var(--card); }
+.avatar-wrap { position: relative; flex: none; }
+.pf-head { display: flex; gap: 14px; align-items: center; }
+.pf-photo { width: 96px; height: 96px; border-radius: 50%; background: var(--brand-2); color: var(--brand); display: grid; place-items: center; font-size: 32px; font-weight: 700; overflow: hidden; flex: none; border: 3px solid var(--card); box-shadow: 0 0 0 1px var(--line); }
+.pf-photo img { width: 100%; height: 100%; object-fit: cover; }
+.docs { display: grid; grid-template-columns: 1fr; gap: 10px; }
+.doc { border: 1px solid var(--line); border-radius: 12px; padding: 10px; display: flex; gap: 10px; }
+.doc .thumbs { display: flex; gap: 6px; flex: none; }
+.doc .thumbs a { width: 64px; height: 64px; border-radius: 8px; background: var(--bg); display: grid; place-items: center; overflow: hidden; text-decoration: none; font-size: 12px; color: var(--muted); border: 1px solid var(--line); }
+.doc .thumbs img { width: 100%; height: 100%; object-fit: cover; }
+.doc .info { flex: 1; min-width: 0; font-size: 14px; }
+.doc .info .t { font-weight: 600; }

@@ -10,6 +10,7 @@ const { db, DATA_DIR, getSettings, setSettings, PERMS } = require('./db');
 const B = require('./billing');
 const { billPdf, receiptPdf, upiLink, money } = require('./pdf');
 const G = require('./gdrive');
+const PR = require('./profiles');
 
 const app = express();
 app.set('trust proxy', true);
@@ -173,6 +174,7 @@ app.get('/api/dashboard', staffOrOwner, (req, res) => {
     if (!P.includes('repairs')) d.open_tickets = [];
     if (!isOwner) { delete d.gdrive; if (!P.includes('expenses')) delete d.expenses; if (!P.includes('tenants')) d.vacant = []; }
     d.salaries_due = P.includes('salary') ? salariesDue() : [];
+    d.verify_pending = isOwner ? PR.pendingList() : P.includes('tenants') ? PR.pendingList().filter((x) => x.type === 'tenant') : [];
     d.perms = P; d.role = req.user.role;
     return send(d);
   };
@@ -471,6 +473,9 @@ app.post('/api/tickets/:id/comments', anyUser, wrap((req, res) => {
 }));
 app.get('/uploads/:file', anyUser, (req, res) => {
   const f = path.basename(req.params.file);
+  const prof = PR.canOpenFile(req.user, f); // profile photos & ID documents have their own rules
+  if (prof === false) return res.status(404).end();
+  if (prof === true) return res.set('Cache-Control', 'private, max-age=86400').sendFile(path.join(UPLOADS, f), (e) => e && res.status(404).end());
   if (req.user.role === 'staff' && !req.user.perms.includes('repairs')) return res.status(404).end();
   if (req.user.role === 'tenant') {
     const ok = db.prepare(`SELECT 1 FROM tickets k WHERE k.tenant_id = ? AND (k.photo = ? OR EXISTS (SELECT 1 FROM ticket_comments c WHERE c.ticket_id = k.id AND c.photo = ?))`).get(req.user.tenant_id, f, f);
@@ -478,6 +483,22 @@ app.get('/uploads/:file', anyUser, (req, res) => {
   }
   res.sendFile(path.join(UPLOADS, f), (e) => e && res.status(404).end());
 });
+
+// ---------- profiles & verification ----------
+const profileType = (req) => { if (!['tenant', 'staff'].includes(req.params.type)) throw new Error('Unknown profile'); return req.params.type; };
+app.get('/api/profile/:type/:id', anyUser, wrap((req, res) => res.json(PR.getProfile(req.user, profileType(req), Number(req.params.id)))));
+app.put('/api/profile/:type/:id', anyUser, wrap((req, res) => { PR.updateProfile(req.user, profileType(req), Number(req.params.id), req.body || {}); res.json({ ok: true }); }));
+app.post('/api/profile/:type/:id/photo', anyUser, wrap((req, res) => { PR.setPhoto(req.user, profileType(req), Number(req.params.id), req.body.photo); res.json({ ok: true }); }));
+app.post('/api/profile/:type/:id/docs', anyUser, wrap((req, res) => res.json({ id: PR.addDoc(req.user, profileType(req), Number(req.params.id), req.body || {}) })));
+app.put('/api/profile/:type/:id/verify', anyUser, wrap((req, res) => { PR.verify(req.user, profileType(req), Number(req.params.id), req.body || {}); res.json({ ok: true }); }));
+app.get('/api/profile/:type/:id/pdf', anyUser, wrap(async (req, res) => {
+  const type = profileType(req); const id = Number(req.params.id);
+  const unit = type === 'tenant' ? unitLabel(db.prepare('SELECT unit_id FROM tenants WHERE id = ?').get(id)?.unit_id) : '';
+  const buf = await PR.profilePdf(req.user, type, id, unit);
+  res.type('pdf').set('Content-Disposition', `inline; filename="Profile-${type}-${id}.pdf"`).send(buf);
+}));
+app.put('/api/docs/:id', anyUser, wrap((req, res) => { PR.reviewDoc(req.user, Number(req.params.id), req.body.status, req.body.note); res.json({ ok: true }); }));
+app.delete('/api/docs/:id', anyUser, wrap((req, res) => { PR.deleteDoc(req.user, Number(req.params.id)); res.json({ ok: true }); }));
 
 // ---------- staff (guards, sweepers, managers …) & salaries ----------
 const STAFF_FIELDS = ['name', 'phone', 'job', 'salary', 'pay_day', 'property_id', 'joined', 'notes'];
@@ -566,6 +587,7 @@ app.get('/api/my', auth('tenant'), (req, res) => {
   const L = B.tenantLedger(t.id);
   res.json({
     deposit: B.depositInfo(t),
+    profile: { complete: PR.getProfile(req.user, 'tenant', t.id).complete, verify_status: t.verify_status, photo: t.photo },
     deposit_upi_link: upiLink(s, B.depositInfo(t).to_collect, `Deposit ${t.name}`),
     tenant: { name: t.name, phone: t.phone, unit_label: unitLabel(t.unit_id), rent: t.rent, deposit: t.deposit, deposit_paid: t.deposit_paid, agreement_start: t.agreement_start, agreement_end: t.agreement_end, due_day: t.due_day, move_in: t.move_in },
     business: { rent_in_advance: B.isAdvance(s), default_due_day: Number(s.default_due_day) || 25, name: s.business_name, owner_name: s.owner_name, owner_phone: s.owner_phone, upi_id: s.upi_id, upi_name: s.upi_name },

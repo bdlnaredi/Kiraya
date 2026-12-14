@@ -64,7 +64,12 @@ public class FilesProvider extends ContentProvider {
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         File f = fileFor(uri);
-        if (f == null || !f.exists()) throw new FileNotFoundException("Not found");
+        if (f == null) throw new FileNotFoundException("Not found");
+        // The camera app writes its photo here (only to camera-*.jpg files we created)
+        if (mode != null && mode.contains("w") && f.getName().startsWith("camera-")) {
+            return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_WRITE | ParcelFileDescriptor.MODE_CREATE | ParcelFileDescriptor.MODE_TRUNCATE);
+        }
+        if (!f.exists()) throw new FileNotFoundException("Not found");
         return ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY);
     }
 

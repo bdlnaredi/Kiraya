@@ -208,6 +208,32 @@ addColumn('expenses', 'created_by', "TEXT DEFAULT ''");
 addColumn('payments', 'received_by', "TEXT DEFAULT ''");
 addColumn('payments', 'purpose', "TEXT DEFAULT 'rent'"); // rent | deposit
 
+// Profiles & verification (tenants and staff)
+const PROFILE_COLS = {
+  photo: 'TEXT', father_name: "TEXT DEFAULT ''", dob: 'TEXT', gender: "TEXT DEFAULT ''", alt_phone: "TEXT DEFAULT ''", email: "TEXT DEFAULT ''",
+  perm_address: "TEXT DEFAULT ''", occupation: "TEXT DEFAULT ''", work_address: "TEXT DEFAULT ''",
+  emergency_name: "TEXT DEFAULT ''", emergency_phone: "TEXT DEFAULT ''", emergency_relation: "TEXT DEFAULT ''",
+  vehicle_no: "TEXT DEFAULT ''", family: "TEXT DEFAULT ''",
+  verify_status: "TEXT DEFAULT 'pending'", verify_note: "TEXT DEFAULT ''", verified_by: "TEXT DEFAULT ''", verified_at: 'TEXT',
+  police_status: "TEXT DEFAULT 'not_done'", police_ref: "TEXT DEFAULT ''", police_date: 'TEXT',
+};
+for (const t of ['tenants', 'staff']) for (const [c, d] of Object.entries(PROFILE_COLS)) addColumn(t, c, d);
+db.exec(`CREATE TABLE IF NOT EXISTS documents (
+  id INTEGER PRIMARY KEY,
+  owner_type TEXT NOT NULL CHECK (owner_type IN ('tenant','staff')),
+  owner_id INTEGER NOT NULL,
+  doc_type TEXT NOT NULL,
+  doc_number TEXT DEFAULT '',
+  file TEXT,
+  file_back TEXT,
+  status TEXT DEFAULT 'pending' CHECK (status IN ('pending','verified','rejected')),
+  note TEXT DEFAULT '',
+  uploaded_by TEXT DEFAULT '',
+  verified_by TEXT DEFAULT '',
+  verified_at TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+)`);
+
 const PERMS = ['rent', 'tenants', 'repairs', 'salary', 'expenses'];
 
 const DEFAULT_SETTINGS = {
@@ -248,4 +274,4 @@ function setSettings(obj) {
   tx(obj);
 }
 
-module.exports = { db, DATA_DIR, getSettings, setSettings, PERMS };
+module.exports = { db, DATA_DIR, getSettings, setSettings, PERMS, PROFILE_COLS };

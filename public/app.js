@@ -15,6 +15,7 @@ const prevMonth = (p) => { const [y, m] = p.split('-').map(Number); const d = ne
 const depRows = (d) => `<dt>Deposit agreed</dt><dd>${rs(d.agreed)}</dd><dt>Received</dt><dd>${rs(d.received)}</dd>
   <dt>Still to collect</dt><dd class="${d.to_collect > 0 ? 'red' : 'green'}"><b>${d.to_collect > 0 ? rs(d.to_collect) : 'Nothing — fully paid'}</b></dd>
   ${d.refunded ? `<dt>Refunded</dt><dd>${rs(d.refunded)}</dd>` : ''}<dt>Held now</dt><dd>${rs(d.held)}</dd>`;
+const avatar = (name, photo, verified) => `<div class="avatar-wrap"><div class="avatar">${photo ? `<img src="/uploads/${esc(photo)}" alt="" loading="lazy">` : esc(initials(name))}</div>${verified ? '<span class="vtick" title="Verified">✓</span>' : ''}</div>`;
 const pill = (s) => `<span class="pill ${esc(s)}">${esc(String(s).replace('_', ' '))}</span>`;
 
 const EXPENSE_CATS = ['Salary', 'Repair', 'Plumbing', 'Electrical', 'Painting', 'Cleaning', 'Property tax', 'Electricity bill', 'Water bill', 'Society / maintenance', 'Salary', 'Insurance', 'Loan / EMI', 'Other'];
@@ -64,7 +65,7 @@ function fieldHtml(f, v) {
   if (f.type === 'select') input = `<select id="${id}" name="${f.name}">${f.options.map(([ov, ol]) => `<option value="${esc(ov)}" ${String(ov) === String(val) ? 'selected' : ''}>${esc(ol)}</option>`).join('')}</select>`;
   else if (f.type === 'textarea') input = `<textarea id="${id}" name="${f.name}" placeholder="${esc(f.ph || '')}">${esc(val)}</textarea>`;
   else if (f.type === 'checkbox') return `<div class="f ${f.full ? 'full' : ''}"><label class="check"><input type="checkbox" name="${f.name}" ${val && val !== '0' ? 'checked' : ''}> ${esc(f.label)}</label>${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}</div>`;
-  else if (f.type === 'file') input = `<input id="${id}" type="file" name="${f.name}" accept="image/*">`;
+  else if (f.type === 'file') input = `<input id="${id}" type="file" name="${f.name}" accept="${f.accept || 'image/*'}">`;
   else input = `<input id="${id}" name="${f.name}" type="${f.type || 'text'}" value="${esc(val)}" ${f.req ? 'required' : ''} ${f.type === 'number' ? `step="${f.step || 'any'}" inputmode="decimal"` : ''} ${f.type === 'tel' ? 'inputmode="numeric" maxlength="13"' : ''} placeholder="${esc(f.ph || '')}">`;
   return `<div class="f" style="${f.full ? 'grid-column:1/-1' : ''}"><label for="${id}">${esc(f.label)}</label>${input}${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}</div>`;
 }
@@ -83,7 +84,7 @@ function formModal({ title, fields, values = {}, submit = 'Save', onSubmit, extr
   $('[data-x]', sheet).onclick = closeModal;
   form.onsubmit = async (e) => {
     e.preventDefault(); const btn = $('button.primary', form); btn.disabled = true;
-    try { const data = readForm(form); const fileEl = $('input[type=file]', form); if (fileEl?.files[0]) data[fileEl.name] = await imageToDataUrl(fileEl.files[0]); await onSubmit(data, form); }
+    try { const data = readForm(form); for (const fileEl of $$('input[type=file]', form)) if (fileEl.files[0]) data[fileEl.name] = await fileToDataUrl(fileEl.files[0]); await onSubmit(data, form); }
     catch (err) { fail(err); } finally { btn.disabled = false; }
   };
   return sheet;
@@ -93,6 +94,14 @@ function confirmBox(msg, label = 'Yes') {
     const s = openModal(`<h3>${esc(msg)}</h3><div class="actions"><button class="btn" data-n>Cancel</button><button class="btn primary" style="flex:1" data-y>${esc(label)}</button></div>`);
     $('[data-n]', s).onclick = () => { closeModal(); res(false); }; $('[data-y]', s).onclick = () => { closeModal(); res(true); };
   });
+}
+/** Photos are shrunk before upload; PDFs are sent as they are (max 8 MB). */
+function fileToDataUrl(file) {
+  if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+    if (file.size > 8 * 1024 * 1024) return Promise.reject(new Error('PDF is too big (max 8 MB)'));
+    return new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(String(r.result).replace(/^data:[^;]*;/, 'data:application/pdf;')); r.onerror = () => rej(new Error('Could not read the file')); r.readAsDataURL(file); });
+  }
+  return imageToDataUrl(file, 1800);
 }
 function imageToDataUrl(file, max = 1400) {
   return new Promise((resolve, reject) => {
@@ -120,14 +129,15 @@ const TENANT_ROUTES = { '': myHome, bills: myBills, repairs: myRepairs, ticket: 
 
 async function route() {
   closeModal();
-  const [name, arg] = location.hash.slice(1).split('/');
+  const [name, arg, sub] = location.hash.slice(1).split('/');
+  const argFull = sub ? `${arg}~${sub}` : arg;
   if (!STATE.user) { setTabs(null); return STATE.setup ? setupPage() : loginPage(); }
   const owner = STATE.user.role !== 'tenant'; // owner and staff share the management screens
   const routes = owner ? OWNER_ROUTES : TENANT_ROUTES;
   const fn = routes[name] || routes[''];
   setTabs(owner ? OWNER_TABS(DOTS) : TENANT_TABS, routes[name] ? (['tenant'].includes(name) ? 'tenants' : name === 'ticket' ? 'repairs' : name) : '');
   if (owner && ['properties', 'expenses', 'reports', 'reminders', 'settings', 'backup', 'staff', 'member'].includes(name)) setTabs(OWNER_TABS(DOTS), 'more');
-  try { await fn(arg); } catch (e) { if (e.message !== 'Please log in') view(`<div class="empty">${esc(e.message)}</div>`); }
+  try { await fn(argFull); } catch (e) { if (e.message !== 'Please log in') view(`<div class="empty">${esc(e.message)}</div>`); }
 }
 window.addEventListener('hashchange', route);
 
@@ -187,11 +197,12 @@ async function ownerHome() {
       <li><div class="main"><div class="t">${esc(p.name)} · ${rs(p.amount)}${p.purpose === 'deposit' ? ' (deposit)' : ''}</div><div class="s">UTR ${esc(p.ref)} · ${niceDate(p.date)}</div></div>
       <button class="btn small" data-rej="${p.id}">Reject</button><button class="btn small primary" data-conf="${p.id}">Confirm</button></li>`).join('')}</ul></div>` : ''}
     <div class="card"><h2>Overdue <small>${d.overdue.length} tenant${d.overdue.length === 1 ? '' : 's'}</small></h2>${d.overdue.length ? `<ul class="list">${d.overdue.map((t) => `
-      <li class="tap" data-t="${t.id}"><div class="avatar">${esc(initials(t.name))}</div><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div>
+      <li class="tap" data-t="${t.id}">${avatar(t.name, t.photo, t.verify_status === 'verified')}<div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div>
       <div class="amt red">${rs(t.overdue)}</div><button class="btn small wa" data-wa="${t.id}">WhatsApp</button></li>`).join('')}</ul>` : '<div class="muted">Nobody is overdue 🎉</div>'}</div>
     ${d.open_tickets.length ? `<div class="card"><h2>Repair requests <a class="btn small" href="#repairs">All</a></h2><ul class="list">${d.open_tickets.slice(0, 5).map((k) => `
       <li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${esc(k.tenant_name || '')} · ${esc(k.unit_label)} · ${niceDate(k.created_at)}</div></div>${pill(k.priority === 'normal' ? k.status : k.priority)}</li>`).join('')}</ul></div>` : ''}
     ${d.expiring.length ? `<div class="card"><h2>Agreements ending soon</h2><ul class="list">${d.expiring.map((t) => `<li class="tap" data-t="${t.id}"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div><div class="${t.agreement_end < todayStr() ? 'red' : ''}">${niceDate(t.agreement_end)}</div></li>`).join('')}</ul></div>` : ''}
+    ${verifyCard(d)}
     ${depositCard(d)}
     ${salaryCard(d)}
     ${d.vacant.length ? `<div class="card"><h2>Vacant units</h2><ul class="list">${d.vacant.map((u) => `<li><div class="main"><div class="t">${esc(u.pname)} – ${esc(u.name)}</div><div class="s">Rent ${rs(u.rent)}</div></div><button class="btn small" data-addt="${u.id}">Add tenant</button></li>`).join('')}</ul></div>` : ''}
@@ -204,6 +215,12 @@ async function ownerHome() {
   $$('[data-addt]').forEach((b) => (b.onclick = () => tenantForm(null, Number(b.dataset.addt))));
 }
 
+function verifyCard(d) {
+  if (!d.verify_pending?.length) return '';
+  return `<div class="card"><h2>Verification pending <small>${d.verify_pending.length}</small></h2><ul class="list">${d.verify_pending.slice(0, 8).map((x) => `
+    <li class="tap" onclick="go('${x.type === 'tenant' ? 'tenant' : 'member'}/${x.id}${x.type === 'tenant' ? '/profile' : ''}')">${avatar(x.name, x.photo)}<div class="main"><div class="t">${esc(x.name)}</div>
+    <div class="s">${x.type === 'tenant' ? 'Tenant' : 'Staff'} · ${x.pending_docs ? `${x.pending_docs} document${x.pending_docs > 1 ? 's' : ''} to check` : 'no documents checked yet'}${x.police_status !== 'verified' ? ' · police verification ' + (x.police_status === 'submitted' ? 'submitted' : 'not done') : ''}</div></div>${pill(x.verify_status)}</li>`).join('')}</ul></div>`;
+}
 function depositCard(d) {
   if (!d.deposits_pending?.length) return '';
   const tot = d.deposits_pending.reduce((a, x) => a + x.to_collect, 0);
@@ -225,6 +242,7 @@ function staffHome(d) {
     ${d.pending_payments.length ? `<div class="card"><h2>UPI payments to check</h2><a class="btn" href="#payments">${d.pending_payments.length} waiting</a></div>` : ''}
     <div class="card"><h2>Overdue</h2>${d.overdue.length ? `<ul class="list">${d.overdue.map((t) => `<li class="tap" onclick="go('tenant/${t.id}')"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div><div class="amt red">${rs(t.overdue)}</div></li>`).join('')}</ul>` : '<div class="muted">Nobody is overdue</div>'}</div>` : ''}
     ${can('repairs') ? `<div class="card"><h2>Open repair requests</h2>${d.open_tickets.length ? `<ul class="list">${d.open_tickets.map((k) => `<li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${esc(k.tenant_name || '')} · ${esc(k.unit_label)}</div></div>${pill(k.priority === 'normal' ? k.status : k.priority)}</li>`).join('')}</ul>` : '<div class="muted">No open requests</div>'}</div>` : ''}
+    ${verifyCard(d)}
     ${can('rent') ? depositCard(d) : ''}
     ${salaryCard(d)}`);
 }
@@ -237,7 +255,7 @@ async function tenantsPage() {
     const list = await api('/api/tenants' + (all ? '?all=1' : ''));
     view(`<input id="q" type="search" placeholder="Search name, phone or unit" style="margin-bottom:12px">
       <div class="card" style="padding:4px 14px"><ul class="list" id="tl">${list.map((t) => `
-      <li class="tap" data-id="${t.id}" data-s="${esc((t.name + ' ' + t.phone + ' ' + t.unit_label).toLowerCase())}"><div class="avatar">${esc(initials(t.name))}</div>
+      <li class="tap" data-id="${t.id}" data-s="${esc((t.name + ' ' + t.phone + ' ' + t.unit_label).toLowerCase())}">${avatar(t.name, t.photo, t.verify_status === 'verified')}
       <div class="main"><div class="t">${esc(t.name)} ${t.active ? '' : pill('moved out')}</div><div class="s">${esc(t.unit_label || 'No unit')} · Rent ${rs(t.rent)}${t.active && t.dep.to_collect > 0 ? ` · <span class="red">Deposit due ${rs(t.dep.to_collect)}</span>` : ''}</div></div>
       <div class="amt ${t.overdue > 0 ? 'red' : t.balance > 0 ? '' : 'green'}">${t.balance > 0 ? rs(t.balance) : t.balance < 0 ? rs(-t.balance) + ' adv' : 'Clear'}</div></li>`).join('') || '<li class="empty">No tenants yet</li>'}</ul></div>
       ${can('tenants') ? '<button class="btn primary fab" id="addt">+ Add tenant</button>' : ''}`);
@@ -295,20 +313,21 @@ function showLogin(name, phone, pin, kind, done) {
   $('#ok', s).onclick = () => { closeModal(); done(); };
 }
 
-async function tenantPage(id) {
+async function tenantPage(arg) {
+  const [id, tab] = String(arg).split('~');
   const t = await api('/api/tenants/' + id);
   setTop(t.name, { back: 'tenants' });
   const L = t.ledger;
   const ph = t.phone;
   view(`
-    <div class="stats"><div class="stat hero"><div class="k">${L.balance >= 0 ? 'Amount due' : 'Advance paid'} · ${esc(t.unit_label || 'No unit')}</div><div class="v">${rs(Math.abs(L.balance))}</div>
+    <div class="stats"><div class="stat hero">${t.photo ? `<img src="/uploads/${esc(t.photo)}" alt="" style="float:right;width:56px;height:56px;border-radius:50%;object-fit:cover;border:2px solid rgba(255,255,255,.5)">` : ''}<div class="k">${L.balance >= 0 ? 'Amount due' : 'Advance paid'} · ${esc(t.unit_label || 'No unit')}${t.verify_status === 'verified' ? ' · ✓ verified' : ''}</div><div class="v">${rs(Math.abs(L.balance))}</div>
       ${t.dep.to_collect > 0 ? `<div class="k" style="margin-top:4px">Security deposit still to collect: <b style="color:#fff">${rs(t.dep.to_collect)}</b> (of ${rs(t.dep.agreed)})</div>` : t.dep.agreed ? `<div class="k" style="margin-top:4px">Deposit held: ${rs(t.dep.held)}</div>` : ''}
       ${t.active ? '' : `<div class="hint" style="color:#fff">Moved out ${niceDate(t.move_out)}</div>`}</div></div>
     <div class="actions" style="margin:-2px 0 14px">
       ${can('rent') ? `<button class="btn primary" id="pay">Record payment</button>${t.active && t.dep.to_collect > 0 ? '<button class="btn" id="depr">Receive deposit</button>' : ''}
       <a class="btn wa" target="_blank" href="${esc(t.reminder.whatsapp)}">WhatsApp</a><a class="btn" href="${esc(t.reminder.sms)}">SMS</a>` : ''}<a class="btn" href="tel:+91${esc(ph)}">Call</a>
     </div>
-    <div class="seg" id="seg"><button data-s="ledger" class="on">Ledger</button><button data-s="bills">Bills</button><button data-s="payments">Payments</button><button data-s="repairs">Repairs</button><button data-s="info">Details</button></div>
+    <div class="seg" id="seg"><button data-s="profile">Profile</button><button data-s="ledger">Ledger</button><button data-s="bills">Bills</button><button data-s="payments">Payments</button><button data-s="repairs">Repairs</button><button data-s="info">Details</button></div>
     <div id="sec"></div>`);
   const secs = {
     ledger: () => `<div class="card" style="padding:4px 14px"><ul class="list">${L.entries.slice().reverse().map((e) => `<li><div class="main"><div class="t">${esc(e.label.replace(/^Bill (\d{4}-\d{2})$/, (_, p) => monthName(p) + ' bill'))}</div><div class="s">${niceDate(e.date)} · Balance ${rs(e.balance)}</div></div>
@@ -320,6 +339,7 @@ async function tenantPage(id) {
       ${p.status === 'confirmed' ? `<a class="btn small" target="_blank" href="/api/payments/${p.id}/pdf">Receipt</a>` : ''}
       ${p.status === 'pending' ? `<button class="btn small primary" data-conf="${p.id}">Confirm</button>` : ''}${isOwner() ? `<button class="btn small danger" data-del="${p.id}">✕</button>` : ''}</li>`).join('') || '<li class="empty">No payments yet</li>'}</ul></div>`,
     repairs: () => `<div class="card" style="padding:4px 14px"><ul class="list">${t.tickets.map((k) => `<li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${niceDate(k.created_at)} · ${esc(k.category)}</div></div>${pill(k.status)}</li>`).join('') || '<li class="empty">No repair requests</li>'}</ul></div>`,
+    profile: () => '<div id="pfbox" class="loading">Loading…</div>',
     info: () => `<div class="card"><dl class="kv">
       <dt>Phone</dt><dd>${esc(t.phone)}</dd>${t.email ? `<dt>Email</dt><dd>${esc(t.email)}</dd>` : ''}<dt>People</dt><dd>${esc(t.members)}</dd>${t.id_proof ? `<dt>ID proof</dt><dd>${esc(t.id_proof)}</dd>` : ''}
       <dt>Moved in</dt><dd>${niceDate(t.move_in) || '—'}</dd><dt>Rent</dt><dd>${rs(t.rent)} / month, ${dueText(t.due_day || STATE.dueDay, STATE.advance)}</dd>
@@ -333,6 +353,7 @@ async function tenantPage(id) {
   };
   const show = (k) => {
     $$('#seg button').forEach((b) => b.classList.toggle('on', b.dataset.s === k)); $('#sec').innerHTML = secs[k]();
+    if (k === 'profile') profileView('tenant', t.id, $('#pfbox'), () => show('profile'));
     $$('[data-bill]').forEach((li) => (li.onclick = () => billModal(Number(li.dataset.bill))));
     $$('[data-conf]').forEach((b) => (b.onclick = async () => { await api(`/api/payments/${b.dataset.conf}/confirm`, { method: 'POST' }); route(); }));
     $$('[data-del]').forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this payment entry?', 'Delete')) { await api('/api/payments/' + b.dataset.del, { method: 'DELETE' }); route(); } }));
@@ -347,7 +368,7 @@ async function tenantPage(id) {
   $$('#seg button').forEach((b) => (b.onclick = () => show(b.dataset.s)));
   $('#pay') && ($('#pay').onclick = () => paymentForm(t.id, Math.max(0, L.balance)));
   $('#depr') && ($('#depr').onclick = () => paymentForm(t.id, t.dep.to_collect, null, 'deposit'));
-  show('ledger');
+  show(tab === 'profile' ? 'profile' : 'ledger');
 }
 
 function paymentForm(tenantId, amount, tenants, purpose = 'rent') {
@@ -608,7 +629,7 @@ async function staffPage() {
   view(`<div class="stats"><div class="stat"><div class="k">Monthly salaries</div><div class="v">${rs(total)}</div></div><div class="stat"><div class="k">Still to pay · ${monthName(thisMonth())}</div><div class="v ${due > 0 ? 'red' : 'green'}">${rs(due)}</div></div></div>
     <div class="card" style="padding:4px 14px"><ul class="list">${list.map((x) => {
       const st = !x.salary ? '' : x.paid_this_month >= x.salary ? 'paid' : x.paid_this_month > 0 ? 'partial' : 'due';
-      return `<li class="tap" onclick="go('member/${x.id}')"><div class="avatar">${esc(initials(x.name))}</div><div class="main"><div class="t">${esc(x.name)} ${x.active ? '' : pill('left')}${x.has_login ? ' <span class="pill">login</span>' : ''}</div>
+      return `<li class="tap" onclick="go('member/${x.id}')">${avatar(x.name, x.photo, x.verify_status === 'verified')}<div class="main"><div class="t">${esc(x.name)} ${x.active ? '' : pill('left')}${x.has_login ? ' <span class="pill">login</span>' : ''}</div>
       <div class="s">${esc(x.job)}${x.pname ? ' · ' + esc(x.pname) : ''} · ${rs(x.salary)}/month</div></div>${x.active && st ? pill(st) : ''}</li>`; }).join('') ||
       '<li class="empty">Add your guards, sweepers, manager and other staff to track their salaries. Give a login to anyone who should use the app.</li>'}</ul></div>
     ${isOwner() ? '<button class="btn primary fab" id="adds">+ Add staff</button>' : ''}`);
@@ -649,7 +670,9 @@ async function memberPage(id) {
       <dt>Salary</dt><dd>${rs(x.salary)} / month, paid on ${x.pay_day}</dd><dt>Joined</dt><dd>${niceDate(x.joined) || '—'}</dd>${x.left_on ? `<dt>Left</dt><dd>${niceDate(x.left_on)}</dd>` : ''}
       ${isOwner() ? `<dt>App login</dt><dd>${x.has_login ? 'Yes' : 'No'}</dd><dt>Can do</dt><dd>${perms.length ? perms.map((p) => esc(p)).join(', ') : 'Nothing'}</dd>` : ''}${x.notes ? `<dt>Notes</dt><dd>${esc(x.notes)}</dd>` : ''}</dl>
       ${isOwner() ? `<div class="actions"><button class="btn" id="eds">Edit</button>${x.active ? `<button class="btn" id="pin">${x.has_login ? 'New login PIN' : 'Give app login'}</button>${x.has_login ? '<button class="btn" id="nolog">Remove login</button>' : ''}<button class="btn danger" id="leave">Left the job</button>` : '<button class="btn" id="rejoin">Rejoined</button>'}</div>` : ''}</div>
+    <div id="pfbox" class="loading">Loading profile…</div>
     <div class="card"><h2>Salary paid</h2><ul class="list">${x.salaries.map((e) => `<li><div class="main"><div class="t">${rs(e.amount)} · ${monthName(e.period)}</div><div class="s">${niceDate(e.date)} · ${esc(e.note.split(' — ')[1] || '')}${e.created_by ? ' · by ' + esc(e.created_by) : ''}</div></div></li>`).join('') || '<li class="muted">Nothing paid yet</li>'}</ul></div>`);
+  profileView('staff', x.id, $('#pfbox'), () => route());
   $('#paysal') && ($('#paysal').onclick = () => formModal({ title: `Pay ${x.name}`, submit: 'Save payment', values: { period: x.period, kind: 'salary', amount: left || x.salary, date: todayStr(), method: 'cash' },
     fields: [{ name: 'period', label: 'For month', type: 'month' }, { name: 'kind', label: 'Type', type: 'select', options: [['salary', 'Salary'], ['advance', 'Advance'], ['bonus', 'Bonus / extra']] },
       { name: 'amount', label: 'Amount ₹', type: 'number', req: true }, { name: 'date', label: 'Paid on', type: 'date' },
@@ -664,6 +687,90 @@ async function memberPage(id) {
   $('#leave') && ($('#leave').onclick = () => formModal({ title: `${x.name} left the job`, submit: 'Save', values: { left_on: todayStr() }, extra: '<p class="hint">Their app login is removed. Salary history is kept.</p>',
     fields: [{ name: 'left_on', label: 'Last day', type: 'date' }], onSubmit: async (d) => { await api(`/api/staff/${x.id}/leave`, { body: d }); closeModal(); go('staff'); } }));
   $('#rejoin') && ($('#rejoin').onclick = async () => { await api(`/api/staff/${x.id}/rejoin`, { method: 'POST' }); route(); });
+}
+
+// ---------- profile & verification (tenants and staff) ----------
+const VS_LABEL = { pending: 'Not verified yet', verified: 'Verified', rejected: 'Rejected' };
+const PS_LABEL = { not_done: 'Not done', submitted: 'Submitted to police', verified: 'Police verified' };
+function ageOf(dob) { if (!dob) return ''; const b = new Date(dob), n = new Date(); let a = n.getFullYear() - b.getFullYear(); if (n < new Date(n.getFullYear(), b.getMonth(), b.getDate())) a--; return a; }
+function thumb(file, label) {
+  if (!file) return '';
+  return /\.pdf$/i.test(file) ? `<a href="/uploads/${esc(file)}" target="_blank">📄 ${esc(label)}</a>` : `<a href="/uploads/${esc(file)}" target="_blank"><img src="/uploads/${esc(file)}" alt="${esc(label)}" loading="lazy"></a>`;
+}
+async function profileView(type, id, el, reload) {
+  const p = await api(`/api/profile/${type}/${id}`);
+  const self = STATE.user.role === 'tenant';
+  const famLines = (p.family || '').split('\n').map((x) => x.trim()).filter(Boolean);
+  el.className = '';
+  el.innerHTML = `
+  <div class="card"><div class="pf-head"><div class="pf-photo">${p.photo ? `<a href="/uploads/${esc(p.photo)}" target="_blank"><img src="/uploads/${esc(p.photo)}" alt=""></a>` : esc(initials(p.name))}</div>
+    <div style="flex:1;min-width:0"><div style="font-size:19px;font-weight:700">${esc(p.name)}</div><div class="muted" style="font-size:14px">${esc(p.phone)}${type === 'staff' ? ' · ' + esc(p.job) : ''}</div>
+      <div style="margin-top:6px">${pill(p.verify_status)} <span class="pill ${p.police_status === 'verified' ? 'paid' : p.police_status === 'submitted' ? 'partial' : ''}">${PS_LABEL[p.police_status]}</span></div></div></div>
+    <div class="hint" style="margin-top:10px">Profile ${p.complete}% complete</div><div class="bar"><i style="width:${p.complete}%"></i></div>
+    ${p.verify_note ? `<p style="font-size:14px" class="${p.verify_status === 'rejected' ? 'red' : 'muted'}">${esc(p.verify_note)}</p>` : ''}
+    ${p.verified_by && p.verify_status !== 'pending' ? `<div class="hint">${VS_LABEL[p.verify_status]} by ${esc(p.verified_by)} · ${niceDate(p.verified_at)}</div>` : ''}
+    <div class="actions">${p.can_edit ? '<label class="btn small" style="cursor:pointer">📷 Photo<input type="file" accept="image/*" id="pfph" hidden></label><button class="btn small" id="pfedit">Edit details</button>' : ''}
+      ${p.can_verify ? '<button class="btn small primary" id="pfver">Verify</button>' : ''}<a class="btn small" target="_blank" href="/api/profile/${type}/${id}/pdf">Profile PDF</a></div></div>
+
+  <div class="card"><h2>Personal details</h2><dl class="kv">
+    <dt>Father's / husband's name</dt><dd>${esc(p.father_name) || '—'}</dd>
+    <dt>Date of birth</dt><dd>${p.dob ? `${niceDate(p.dob)} (${ageOf(p.dob)} yrs)` : '—'}</dd><dt>Gender</dt><dd>${esc(p.gender) || '—'}</dd>
+    <dt>Mobile</dt><dd>${esc(p.phone)}${p.alt_phone ? '<br>' + esc(p.alt_phone) : ''}</dd><dt>Email</dt><dd>${esc(p.email) || '—'}</dd>
+    <dt>Permanent address</dt><dd style="white-space:pre-wrap">${esc(p.perm_address) || '—'}</dd>
+    ${type === 'tenant' ? `<dt>Occupation</dt><dd>${esc(p.occupation) || '—'}</dd><dt>Work / college address</dt><dd style="white-space:pre-wrap">${esc(p.work_address) || '—'}</dd><dt>People living</dt><dd>${esc(p.members)}</dd>` : `<dt>Joined</dt><dd>${niceDate(p.joined) || '—'}</dd>`}
+    <dt>Vehicle number</dt><dd>${esc(p.vehicle_no) || '—'}</dd>
+    <dt>Emergency contact</dt><dd>${p.emergency_name ? `${esc(p.emergency_name)}${p.emergency_relation ? ' (' + esc(p.emergency_relation) + ')' : ''}<br>${p.emergency_phone ? `<a href="tel:+91${esc(p.emergency_phone)}">${esc(p.emergency_phone)}</a>` : ''}` : '—'}</dd>
+    ${type === 'tenant' ? `<dt>Family members</dt><dd>${famLines.length ? famLines.map(esc).join('<br>') : '—'}</dd>` : ''}
+    ${p.can_verify && p.notes ? `<dt>Private notes</dt><dd style="white-space:pre-wrap">${esc(p.notes)}</dd>` : ''}</dl></div>
+
+  <div class="card"><h2>ID & verification documents ${p.can_docs ? '<button class="btn small primary" id="pfadd">+ Add</button>' : ''}</h2>
+    ${p.docs.length ? `<div class="docs">${p.docs.map((d) => `<div class="doc"><div class="thumbs">${thumb(d.file, 'Front')}${thumb(d.file_back, 'Back')}</div>
+      <div class="info"><div class="t">${esc(d.doc_type)} ${pill(d.status)}</div>${d.doc_number ? `<div>No. ${esc(d.doc_number)}</div>` : ''}
+      <div class="hint">Added by ${esc(d.uploaded_by)} · ${niceDate(d.created_at)}${d.verified_by && d.status !== 'pending' ? ` · ${d.status} by ${esc(d.verified_by)}` : ''}</div>
+      ${d.note ? `<div class="${d.status === 'rejected' ? 'red' : 'muted'}" style="font-size:13px">${esc(d.note)}</div>` : ''}
+      <div class="actions" style="margin-top:6px">${p.can_verify && d.status !== 'verified' ? `<button class="btn small primary" data-dok="${d.id}">✓ OK</button>` : ''}${p.can_verify && d.status !== 'rejected' ? `<button class="btn small" data-drej="${d.id}">Reject</button>` : ''}${p.can_delete_docs ? `<button class="btn small danger" data-ddel="${d.id}">✕</button>` : ''}</div></div></div>`).join('')}</div>`
+      : `<div class="muted" style="font-size:14px">${self ? 'Upload your Aadhaar card (front and back) and any other ID. The owner will check them.' : 'No documents yet. Add Aadhaar, PAN, police verification form and others.'}</div>`}</div>`;
+
+  const again = () => (reload ? reload() : route());
+  $('#pfph', el) && ($('#pfph', el).onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try { await api(`/api/profile/${type}/${id}/photo`, { body: { photo: await imageToDataUrl(f, 800) } }); toast('Photo saved'); again(); } catch (err) { fail(err); }
+  });
+  $('#pfedit', el) && ($('#pfedit', el).onclick = () => formModal({
+    title: 'Edit details', values: p,
+    fields: [
+      { legend: 'Personal', cols: true, fields: [{ name: 'father_name', label: "Father's / husband's name", full: true }, { name: 'dob', label: 'Date of birth', type: 'date' },
+        { name: 'gender', label: 'Gender', type: 'select', options: [['', '—'], ['Male', 'Male'], ['Female', 'Female'], ['Other', 'Other']] },
+        { name: 'alt_phone', label: 'Other phone', type: 'tel' }, { name: 'email', label: 'Email', type: 'email' }] },
+      { name: 'perm_address', label: 'Permanent (home town) address', type: 'textarea' },
+      ...(type === 'tenant' ? [{ name: 'occupation', label: 'Occupation', ph: 'e.g. Teacher at XYZ school, student, business' }, { name: 'work_address', label: 'Work / college address', type: 'textarea' }] : []),
+      { name: 'vehicle_no', label: 'Vehicle number(s)', ph: 'e.g. RJ14 AB 1234' },
+      { legend: 'Emergency contact', cols: true, fields: [{ name: 'emergency_name', label: 'Name' }, { name: 'emergency_relation', label: 'Relation' }, { name: 'emergency_phone', label: 'Phone', type: 'tel', full: true }] },
+      ...(type === 'tenant' ? [{ name: 'family', label: 'Family members living here', type: 'textarea', ph: 'One per line, e.g.\nSunita – wife – 32\nAarav – son – 6' }] : []),
+      ...(self ? [] : [{ name: 'notes', label: 'Private notes (only owner/staff see)', type: 'textarea' }]),
+    ],
+    onSubmit: async (d) => { await api(`/api/profile/${type}/${id}`, { method: 'PUT', body: d }); closeModal(); toast('Saved'); again(); },
+  }));
+  $('#pfadd', el) && ($('#pfadd', el).onclick = () => formModal({
+    title: 'Add document', submit: 'Upload', values: { doc_type: p.docs.some((d) => d.doc_type === 'Aadhaar card') ? 'PAN card' : 'Aadhaar card' },
+    extra: '<p class="hint">Take a clear photo with all four corners visible, or choose a PDF.</p>',
+    fields: [{ name: 'doc_type', label: 'Document', type: 'select', options: p.doc_types.map((x) => [x, x]) }, { name: 'doc_number', label: 'Document / reference number', ph: 'e.g. Aadhaar 1234 5678 9012' },
+      { name: 'file', label: 'Front side (photo or PDF)', type: 'file', accept: 'image/*,application/pdf' }, { name: 'file_back', label: 'Back side (optional)', type: 'file', accept: 'image/*,application/pdf' }],
+    onSubmit: async (d) => { if (!d.file) throw new Error('Add a photo or PDF of the document'); await api(`/api/profile/${type}/${id}/docs`, { body: d }); closeModal(); toast('Document uploaded'); again(); },
+  }));
+  $$('[data-dok]', el).forEach((b) => (b.onclick = async () => { await api('/api/docs/' + b.dataset.dok, { method: 'PUT', body: { status: 'verified' } }).catch(fail); again(); }));
+  $$('[data-drej]', el).forEach((b) => (b.onclick = () => formModal({ title: 'Reject document', submit: 'Reject', fields: [{ name: 'note', label: 'Why? (the tenant will see this)', ph: 'e.g. Photo is blurry, please upload again' }],
+    onSubmit: async (d) => { await api('/api/docs/' + b.dataset.drej, { method: 'PUT', body: { status: 'rejected', note: d.note } }); closeModal(); again(); } })));
+  $$('[data-ddel]', el).forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this document for ever?', 'Delete')) { await api('/api/docs/' + b.dataset.ddel, { method: 'DELETE' }).catch(fail); again(); } }));
+  $('#pfver', el) && ($('#pfver', el).onclick = () => formModal({
+    title: `Verify ${p.name}`, submit: 'Save', values: { verify_status: p.verify_status === 'pending' ? 'verified' : p.verify_status, verify_note: p.verify_note, police_status: p.police_status, police_ref: p.police_ref, police_date: p.police_date },
+    extra: `<p class="hint">${p.docs.filter((d) => d.status === 'pending').length} document(s) still to check. Profile ${p.complete}% complete.</p>`,
+    fields: [{ name: 'verify_status', label: 'Identity check', type: 'select', options: [['verified', '✓ Verified — details and ID are correct'], ['pending', 'Not checked yet'], ['rejected', '✗ Rejected — something is wrong']] },
+      { name: 'verify_note', label: 'Note (shown to the person)', ph: 'e.g. Please upload Aadhaar back side' },
+      { legend: 'Police verification', cols: true, fields: [{ name: 'police_status', label: 'Status', type: 'select', full: true, options: [['not_done', 'Not done'], ['submitted', 'Form submitted to police'], ['verified', 'Verified by police']] },
+        { name: 'police_ref', label: 'Reference / receipt no.' }, { name: 'police_date', label: 'Date', type: 'date' }] }],
+    onSubmit: async (d) => { await api(`/api/profile/${type}/${id}/verify`, { method: 'PUT', body: d }); closeModal(); toast('Saved'); again(); },
+  }));
 }
 
 // ---------- Google Drive backup ----------
@@ -746,6 +853,8 @@ async function myHome() {
   const pending = m.payments.filter((p) => p.status === 'pending');
   view(`<div class="stats"><div class="stat hero"><div class="k">Namaste ${esc(m.tenant.name.split(' ')[0])} · ${esc(m.tenant.unit_label)}</div>
       <div class="v">${bal > 0 ? rs(bal) : bal < 0 ? rs(-bal) + ' advance' : 'All paid ✓'}</div><div class="k">${bal > 0 ? 'Amount due' + (last ? ` · ${monthName(last.period)} bill due ${niceDate(last.due_date)}` : '') : 'Nothing to pay right now'}</div></div></div>
+    ${m.profile.verify_status !== 'verified' && m.profile.complete < 100 ? `<div class="card" style="border-color:var(--amber)"><h2>Complete your profile <small>${m.profile.complete}%</small></h2>
+      <div class="hint" style="margin-top:-4px">${m.profile.verify_status === 'rejected' ? 'The owner asked you to correct something.' : 'Add your photo, details and Aadhaar card for verification.'}</div><a class="btn primary" href="#account" style="margin-top:10px">Open my profile</a></div>` : ''}
     ${bal > 0 && m.business.upi_id ? `<div class="card"><h2>Pay rent</h2>
       <a class="btn primary block" href="${esc(m.upi_link)}">Pay ${rs(bal)} with UPI app</a>
       <p class="hint" style="text-align:center">Opens Google Pay / PhonePe / Paytm. Or scan from another phone:</p>
@@ -794,11 +903,12 @@ async function myRepairs() {
 }
 async function myAccount() {
   const m = await loadMy(); const t = m.tenant; setTop('My account');
-  view(`<div class="card"><dl class="kv"><dt>Name</dt><dd>${esc(t.name)}</dd><dt>Mobile</dt><dd>${esc(t.phone)}</dd><dt>Unit</dt><dd>${esc(t.unit_label)}</dd><dt>Moved in</dt><dd>${niceDate(t.move_in) || '—'}</dd>
+  view(`<div id="pfbox" class="loading">Loading…</div><div class="card"><h2>Rent & deposit</h2><dl class="kv"><dt>Name</dt><dd>${esc(t.name)}</dd><dt>Mobile</dt><dd>${esc(t.phone)}</dd><dt>Unit</dt><dd>${esc(t.unit_label)}</dd><dt>Moved in</dt><dd>${niceDate(t.move_in) || '—'}</dd>
     <dt>Rent</dt><dd>${rs(t.rent)} / month, ${dueText(t.due_day || m.business.default_due_day, m.business.rent_in_advance)}</dd>${depRows(m.deposit)}
     <dt>Agreement</dt><dd>${niceDate(t.agreement_start) || '—'} → ${niceDate(t.agreement_end) || '—'}</dd></dl></div>
     <div class="card"><div class="actions"><button class="btn" id="pw">Change PIN</button><button class="btn danger" id="lo">Log out</button></div></div>`);
   $('#pw').onclick = changePassword; $('#lo').onclick = logout;
+  profileView('tenant', STATE.user.tenant_id, $('#pfbox'), () => myAccount());
 }
 
 // ---------- start ----------

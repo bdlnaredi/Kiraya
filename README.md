@@ -18,6 +18,14 @@ A self-hosted app to track and collect rent from tenants. The server runs in Doc
 - **Staff & salaries**: guards, sweepers, a manager, a caretaker and others, each with a monthly salary and pay day. Pay salary, advance or bonus; every payment is also added to expenses. The home screen lists salaries still to pay
 - **Staff logins**: give any staff member their own login (mobile number and a 6-digit PIN), and tick what they may do: rent collection, tenants, repairs, salaries, expenses. Payments they collect show "collected by" with their name. Only the owner can change settings, see reports, delete entries or manage backups
 - **Google Drive backup**: an automatic backup every night or weekly, of all data plus repair photos, to a *Kiraya Backups* folder in your Drive. It keeps the last 30 backups (you can change this), and you can restore any backup with one tap
+- **Profiles & verification** for tenants and staff:
+  - **Profile:** a photo plus personal details (father's/husband's name, date of birth, permanent address, occupation and workplace, vehicle number, emergency contact, family members), with a completeness meter
+  - **Documents:** Aadhaar, PAN, voter ID, driving licence, passport, police verification form, rent agreement and others, each as front/back photos (straight from the camera) or a PDF
+  - **Checking:** mark each document OK or rejected with a reason the person sees, and mark the profile verified. Police verification is tracked separately (not done / submitted / verified, with reference number and date)
+  - **Profile PDF:** a one-page sheet with the photo, useful for police verification
+  - **Tenants:** fill in their own profile and upload their own documents from the app; the owner then verifies them
+  - **Home screen:** lists everyone still waiting for verification
+  - **Who sees ID documents:** only the owner, the person themselves, and staff with the Tenants permission. Other staff see document numbers masked (e.g. ••••9012)
 - **Expenses** (repairs, property tax, electricity bills…) and **reports** (month-by-month collected vs spent, by building and by category)
 - **Security deposit**: shows the deposit agreed, received, **still to collect**, refunded and held, and works out the amount still to collect automatically. Use **Receive deposit** for part-payments, each with a receipt; tenants can also pay the remaining deposit by UPI. Deposits still to collect appear on the home screen, on rent bills and in reminders. Deposit money is kept separate from rent
 - Move-out with deposit refund and deductions, ledger per tenant, CSV exports, full backup download
