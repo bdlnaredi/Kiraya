@@ -26,7 +26,13 @@ const isOwner = () => STATE.user?.role === 'owner';
 const can = (...p) => isOwner() || (STATE.user?.role === 'staff' && p.some((x) => (STATE.user.perms || []).includes(x)));
 const JOBS = ['Guard', 'Sweeper', 'Manager', 'Caretaker', 'Electrician', 'Plumber', 'Gardener', 'Driver', 'Other'];
 const PERM_INFO = [['rent', 'Rent — bills, meter readings, collect & confirm payments, reminders'], ['tenants', 'Tenants — add/edit tenants, login PINs, move-out'],
-  ['repairs', 'Repairs — handle tenant repair requests and their costs'], ['salary', 'Salaries — pay guards, sweepers and other staff'], ['expenses', 'Expenses — add other expenses']];
+  ['repairs', 'Repairs — handle tenant repair requests and their costs'], ['salary', 'Salaries — pay guards, sweepers and other staff'], ['expenses', 'Expenses — add other expenses'], ['gate', 'Gate — log visitors & deliveries, check passes (for guards)']];
+const VKIND = { delivery: ['🛵', 'Delivery'], guest: ['👤', 'Guest'], cab: ['🚕', 'Cab'], service: ['🧹', 'Service / maid'], other: ['➕', 'Other'] };
+const COMPANIES = ['Swiggy', 'Zomato', 'Amazon', 'Flipkart', 'Blinkit', 'Zepto', 'Instamart', 'BigBasket', 'Myntra', 'Meesho', 'Courier', 'Other'];
+const WEEKDAYS = [['1', 'Mon'], ['2', 'Tue'], ['3', 'Wed'], ['4', 'Thu'], ['5', 'Fri'], ['6', 'Sat'], ['0', 'Sun']];
+const VSTATUS = { waiting: 'waiting for OK', inside: 'inside', left: 'left', denied: 'denied', at_gate: 'at gate', collected: 'collected' };
+const vpill = (st) => `<span class="pill ${{ waiting: 'pending', inside: 'partial', left: '', denied: 'rejected', at_gate: 'due', collected: 'paid' }[st] || ''}">${VSTATUS[st] || esc(st)}</span>`;
+const hhmm = (t) => (t ? t.slice(11, 16) : '');
 
 // ---------- core helpers ----------
 async function api(url, opts = {}) {
@@ -65,7 +71,7 @@ function fieldHtml(f, v) {
   if (f.type === 'select') input = `<select id="${id}" name="${f.name}">${f.options.map(([ov, ol]) => `<option value="${esc(ov)}" ${String(ov) === String(val) ? 'selected' : ''}>${esc(ol)}</option>`).join('')}</select>`;
   else if (f.type === 'textarea') input = `<textarea id="${id}" name="${f.name}" placeholder="${esc(f.ph || '')}">${esc(val)}</textarea>`;
   else if (f.type === 'checkbox') return `<div class="f ${f.full ? 'full' : ''}"><label class="check"><input type="checkbox" name="${f.name}" ${val && val !== '0' ? 'checked' : ''}> ${esc(f.label)}</label>${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}</div>`;
-  else if (f.type === 'file') input = `<input id="${id}" type="file" name="${f.name}" accept="${f.accept || 'image/*'}">`;
+  else if (f.type === 'file') input = `<input id="${id}" type="file" name="${f.name}" accept="${f.accept || 'image/*'}" ${f.capture ? 'capture="environment"' : ''}>`;
   else input = `<input id="${id}" name="${f.name}" type="${f.type || 'text'}" value="${esc(val)}" ${f.req ? 'required' : ''} ${f.type === 'number' ? `step="${f.step || 'any'}" inputmode="decimal"` : ''} ${f.type === 'tel' ? 'inputmode="numeric" maxlength="13"' : ''} placeholder="${esc(f.ph || '')}">`;
   return `<div class="f" style="${f.full ? 'grid-column:1/-1' : ''}"><label for="${id}">${esc(f.label)}</label>${input}${f.hint ? `<div class="hint">${esc(f.hint)}</div>` : ''}</div>`;
 }
@@ -121,11 +127,11 @@ async function share(text) {
 
 // ---------- routing ----------
 const OWNER_TABS = (dot) => [['', '🏠', 'Home'], can('rent', 'tenants') && ['tenants', '👥', 'Tenants'], can('rent') && ['bills', '🧾', 'Bills'],
-  can('rent') && ['payments', '₹', 'Payments', dot.pay], can('repairs') && ['repairs', '🔧', 'Repairs', dot.rep], ['more', '☰', 'More']].filter(Boolean);
-const TENANT_TABS = [['', '🏠', 'Home'], ['bills', '🧾', 'Bills'], ['repairs', '🔧', 'Repairs'], ['account', '👤', 'Account']];
-let DOTS = { pay: 0, rep: 0 };
-const OWNER_ROUTES = { staff: staffPage, member: memberPage, backup: backupPage, '': ownerHome, tenants: tenantsPage, tenant: tenantPage, bills: billsPage, payments: paymentsPage, repairs: repairsPage, ticket: ticketPage, more: morePage, properties: propertiesPage, expenses: expensesPage, reports: reportsPage, reminders: remindersPage, settings: settingsPage };
-const TENANT_ROUTES = { '': myHome, bills: myBills, repairs: myRepairs, ticket: ticketPage, account: myAccount };
+  can('rent') && ['payments', '₹', 'Payments', dot.pay], can('repairs') && ['repairs', '🔧', 'Repairs', dot.rep], STATE.user?.role === 'staff' && can('gate') && ['gate', '🛡️', 'Gate', dot.gate], ['more', '☰', 'More']].filter(Boolean);
+const TENANT_TABS = [['', '🏠', 'Home'], ['bills', '🧾', 'Bills'], ['visitors', '🚪', 'Visitors'], ['repairs', '🔧', 'Repairs'], ['account', '👤', 'Account']];
+let DOTS = { pay: 0, rep: 0, gate: 0 };
+const OWNER_ROUTES = { gate: gatePage, visitors: visitorLogPage, staff: staffPage, member: memberPage, backup: backupPage, '': ownerHome, tenants: tenantsPage, tenant: tenantPage, bills: billsPage, payments: paymentsPage, repairs: repairsPage, ticket: ticketPage, more: morePage, properties: propertiesPage, expenses: expensesPage, reports: reportsPage, reminders: remindersPage, settings: settingsPage };
+const TENANT_ROUTES = { visitors: myVisitors, '': myHome, bills: myBills, repairs: myRepairs, ticket: ticketPage, account: myAccount };
 
 async function route() {
   closeModal();
@@ -133,10 +139,12 @@ async function route() {
   const argFull = sub ? `${arg}~${sub}` : arg;
   if (!STATE.user) { setTabs(null); return STATE.setup ? setupPage() : loginPage(); }
   const owner = STATE.user.role !== 'tenant'; // owner and staff share the management screens
+  if (!owner) startVisitorWatch();
+  if (name !== 'gate') clearInterval(GATE_POLL);
   const routes = owner ? OWNER_ROUTES : TENANT_ROUTES;
   const fn = routes[name] || routes[''];
   setTabs(owner ? OWNER_TABS(DOTS) : TENANT_TABS, routes[name] ? (['tenant'].includes(name) ? 'tenants' : name === 'ticket' ? 'repairs' : name) : '');
-  if (owner && ['properties', 'expenses', 'reports', 'reminders', 'settings', 'backup', 'staff', 'member'].includes(name)) setTabs(OWNER_TABS(DOTS), 'more');
+  if (owner && ['properties', 'expenses', 'reports', 'reminders', 'settings', 'backup', 'staff', 'member', 'visitors'].includes(name) || (name === 'gate' && isOwner())) setTabs(OWNER_TABS(DOTS), 'more');
   try { await fn(argFull); } catch (e) { if (e.message !== 'Please log in') view(`<div class="empty">${esc(e.message)}</div>`); }
 }
 window.addEventListener('hashchange', route);
@@ -202,6 +210,7 @@ async function ownerHome() {
     ${d.open_tickets.length ? `<div class="card"><h2>Repair requests <a class="btn small" href="#repairs">All</a></h2><ul class="list">${d.open_tickets.slice(0, 5).map((k) => `
       <li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${esc(k.tenant_name || '')} · ${esc(k.unit_label)} · ${niceDate(k.created_at)}</div></div>${pill(k.priority === 'normal' ? k.status : k.priority)}</li>`).join('')}</ul></div>` : ''}
     ${d.expiring.length ? `<div class="card"><h2>Agreements ending soon</h2><ul class="list">${d.expiring.map((t) => `<li class="tap" data-t="${t.id}"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div><div class="${t.agreement_end < todayStr() ? 'red' : ''}">${niceDate(t.agreement_end)}</div></li>`).join('')}</ul></div>` : ''}
+    ${gateCard(d)}
     ${verifyCard(d)}
     ${depositCard(d)}
     ${salaryCard(d)}
@@ -215,6 +224,13 @@ async function ownerHome() {
   $$('[data-addt]').forEach((b) => (b.onclick = () => tenantForm(null, Number(b.dataset.addt))));
 }
 
+function gateCard(d) {
+  if (!d.visitors) return '';
+  const v = d.visitors;
+  return `<div class="card"><h2>Gate today <a class="btn small ${STATE.user.role === 'staff' ? 'primary' : ''}" href="#gate">Open gate</a></h2><div class="row" style="gap:16px;font-size:15px">
+    <span><b>${v.today}</b> visitors</span><span><b>${v.inside}</b> inside now</span>${v.waiting ? `<span class="red"><b>${v.waiting}</b> waiting for OK</span>` : ''}</div>
+    <div class="actions"><a class="btn small" href="#visitors">Visitor log & passes</a></div></div>`;
+}
 function verifyCard(d) {
   if (!d.verify_pending?.length) return '';
   return `<div class="card"><h2>Verification pending <small>${d.verify_pending.length}</small></h2><ul class="list">${d.verify_pending.slice(0, 8).map((x) => `
@@ -234,7 +250,7 @@ function salaryCard(d) {
 }
 /** Home for staff: only the parts their permissions allow. */
 function staffHome(d) {
-  DOTS = { pay: (d.pending_payments || []).length, rep: d.open_tickets.length }; setTabs(OWNER_TABS(DOTS), '');
+  DOTS = { pay: (d.pending_payments || []).length, rep: d.open_tickets.length, gate: d.visitors?.waiting || 0 }; setTabs(OWNER_TABS(DOTS), '');
   view(`<div class="card"><h2>Namaste ${esc(STATE.user.name.split(' ')[0])}</h2><div class="muted" style="font-size:14px">You can: ${PERM_INFO.filter(([p]) => can(p)).map(([, l]) => esc(l.split(' — ')[0])).join(', ') || 'nothing yet — ask the owner'}</div></div>
     ${can('rent') ? `
     ${d.readings_pending ? `<div class="card"><h2>${d.readings_pending} meter reading${d.readings_pending > 1 ? 's' : ''} to enter</h2><a class="btn primary" href="#bills">Enter readings</a></div>` : ''}
@@ -242,6 +258,7 @@ function staffHome(d) {
     ${d.pending_payments.length ? `<div class="card"><h2>UPI payments to check</h2><a class="btn" href="#payments">${d.pending_payments.length} waiting</a></div>` : ''}
     <div class="card"><h2>Overdue</h2>${d.overdue.length ? `<ul class="list">${d.overdue.map((t) => `<li class="tap" onclick="go('tenant/${t.id}')"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div><div class="amt red">${rs(t.overdue)}</div></li>`).join('')}</ul>` : '<div class="muted">Nobody is overdue</div>'}</div>` : ''}
     ${can('repairs') ? `<div class="card"><h2>Open repair requests</h2>${d.open_tickets.length ? `<ul class="list">${d.open_tickets.map((k) => `<li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${esc(k.tenant_name || '')} · ${esc(k.unit_label)}</div></div>${pill(k.priority === 'normal' ? k.status : k.priority)}</li>`).join('')}</ul>` : '<div class="muted">No open requests</div>'}</div>` : ''}
+    ${gateCard(d)}
     ${verifyCard(d)}
     ${can('rent') ? depositCard(d) : ''}
     ${salaryCard(d)}`);
@@ -518,6 +535,7 @@ function morePage() {
   view(`<div class="card" style="padding:4px 14px"><ul class="list">
     ${[isOwner() && ['properties', '🏢', 'Buildings & units', 'Add rooms, flats, shops'], can('salary') && ['staff', '🧑‍🔧', 'Staff & salaries', 'Guards, sweepers, manager — logins and pay'],
       can('expenses', 'salary') && ['expenses', '🧰', 'Expenses', can('expenses') ? 'Repairs, tax, bills you pay' : 'Salaries paid'], isOwner() && ['reports', '📊', 'Reports', 'Month-wise income vs spend'],
+      can('gate') && ['gate', '🛡️', 'Gate', 'Log visitors & deliveries, check passes'], can('gate') && ['visitors', '🚪', 'Visitor log & passes', 'Who came, when, and passes issued'],
       can('rent') && ['reminders', '📣', 'Send reminders', 'WhatsApp / SMS everyone with dues'], isOwner() && ['backup', '☁️', 'Google Drive backup', 'Automatic backups and restore'], isOwner() && ['settings', '⚙️', 'Settings', 'UPI, due date, late fee, electricity rate']]
       .filter(Boolean).map(([h, ic, t, s]) => `<li class="tap" onclick="go('${h}')"><div class="avatar">${ic}</div><div class="main"><div class="t">${t}</div><div class="s">${s}</div></div><span class="muted">›</span></li>`).join('')}</ul></div>
     ${isOwner() ? `<div class="card"><h2>Export & backup</h2><div class="actions">
@@ -614,6 +632,7 @@ async function settingsPage() {
       { name: 'late_fee_type', label: 'Type', type: 'select', options: [['none', 'No late fee'], ['flat', 'Fixed amount once'], ['percent', '% of rent once'], ['per_day', 'Amount per day late']], full: true },
       { name: 'late_fee_amount', label: 'Amount (₹ or %)', type: 'number' }, { name: 'grace_days', label: 'Grace days after due', type: 'number', step: 1 },
       { name: 'late_fee_cap', label: 'Maximum late fee ₹ (0 = no limit)', type: 'number', full: true }] },
+    { legend: 'Gate & visitors', fields: [{ name: 'visitor_approval', label: 'Tenant must OK before the guard lets in…', type: 'select', options: [['guests', 'Guests, service & others (deliveries and cabs go straight in)'], ['all', 'Everyone, including deliveries and cabs'], ['none', 'Nobody — guard decides']] }] },
     { legend: 'App & receipts', fields: [{ name: 'app_link', label: 'Kiraya Android app download link', hint: 'Sent to new tenants with their PIN' }, { name: 'receipt_footer', label: 'Footer on bills & receipts' }] },
   ].map((f) => fieldHtml(f, s)).join('')}<button class="btn primary block">Save settings</button></form></div>`);
   $('#stf').onsubmit = async (e) => { e.preventDefault(); try { const r = await api('/api/settings', { method: 'PUT', body: readForm(e.target) }); STATE.business = r.business_name; STATE.advance = r.rent_in_advance !== '0'; STATE.dueDay = Number(r.default_due_day) || 25; toast('Settings saved'); } catch (err) { fail(err); } };
@@ -687,6 +706,205 @@ async function memberPage(id) {
   $('#leave') && ($('#leave').onclick = () => formModal({ title: `${x.name} left the job`, submit: 'Save', values: { left_on: todayStr() }, extra: '<p class="hint">Their app login is removed. Salary history is kept.</p>',
     fields: [{ name: 'left_on', label: 'Last day', type: 'date' }], onSubmit: async (d) => { await api(`/api/staff/${x.id}/leave`, { body: d }); closeModal(); go('staff'); } }));
   $('#rejoin') && ($('#rejoin').onclick = async () => { await api(`/api/staff/${x.id}/rejoin`, { method: 'POST' }); route(); });
+}
+
+// ---------- gate (guards) ----------
+let GATE_POLL = null; let GATE_UNITS = null;
+async function gateUnits() { if (!GATE_UNITS) GATE_UNITS = await api('/api/gate/units'); return GATE_UNITS; }
+const unitOpts = (units) => [['', '— Choose flat / unit —'], ...units.map((u) => [u.id, `${u.pname} – ${u.name}${u.tenant ? ' · ' + u.tenant : ' · (vacant)'}`])];
+function visitorRow(v, actions = '') {
+  const [ic, kl] = VKIND[v.kind] || ['➕', v.kind];
+  return `<li><div class="avatar-wrap"><div class="avatar">${v.photo ? `<img src="/uploads/${esc(v.photo)}" alt="" loading="lazy">` : ic}</div></div>
+    <div class="main"><div class="t">${esc(v.name)}${v.company && v.company !== v.name ? ` · ${esc(v.company)}` : ''} ${vpill(v.status)}</div>
+    <div class="s">${kl}${v.people > 1 ? ` ×${v.people}` : ''} → ${esc(v.unit_label || 'Building')}${v.vehicle_no ? ' · ' + esc(v.vehicle_no) : ''} · came ${hhmm(v.arrived_at)}${v.exit_at ? ' · out ' + hhmm(v.exit_at) : ''}${v.pass_id ? ' · 🎫 pass' : ''}${v.decided_by && v.status !== 'waiting' ? ' · ' + esc(v.decided_by) : ''}</div></div>${actions}</li>`;
+}
+async function gatePage() {
+  setTop('Gate', { actions: '<button id="glog">Log</button>' });
+  GATE_UNITS = null;
+  view(`<div class="card"><h2>Pass code</h2><form id="pcf" class="row"><input name="code" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="6-digit code" style="flex:1;font-size:22px;letter-spacing:6px;text-align:center"><button class="btn primary">Check</button></form></div>
+    <div class="card"><h2>New entry</h2><div class="row" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">${Object.entries(VKIND).map(([k, [ic, l]]) => `<button class="btn" data-k="${k}" style="flex-direction:column;min-height:72px"><span style="font-size:24px">${ic}</span>${l}</button>`).join('')}</div></div>
+    <div id="glists"><div class="loading">Loading…</div></div>`);
+  $('#glog').onclick = () => go('visitors');
+  $$('[data-k]').forEach((b) => (b.onclick = () => walkinForm(b.dataset.k)));
+  $('#pcf').onsubmit = async (e) => { e.preventDefault(); const code = e.target.code.value.trim(); if (code.length < 6) return toast('Enter the 6-digit code', true); try { await passCheck(code); e.target.reset(); } catch (err) { fail(err); } };
+  const draw = async () => {
+    if (location.hash !== '#gate') return clearInterval(GATE_POLL);
+    const g = await api('/api/gate').catch(() => null); if (!g || !$('#glists')) return;
+    DOTS.gate = g.waiting.length; setTabs(OWNER_TABS(DOTS), 'gate');
+    $('#glists').innerHTML = `
+      ${g.waiting.length ? `<div class="card" style="border-color:var(--amber)"><h2>Waiting for tenant's OK</h2><ul class="list">${g.waiting.map((v) => visitorRow(v, `<div style="display:flex;flex-direction:column;gap:4px"><button class="btn small primary" data-ga="${v.id}">Let in</button><button class="btn small" data-gd="${v.id}">Send back</button></div>`)).join('')}</ul><p class="hint">The tenant gets an Allow / Deny prompt in their app. If they OK it on the phone, tap Let in.</p></div>` : ''}
+      ${g.at_gate.length ? `<div class="card"><h2>Kept at the gate</h2><ul class="list">${g.at_gate.map((v) => visitorRow(v, `<button class="btn small" data-gc="${v.id}">Collected</button>`)).join('')}</ul></div>` : ''}
+      <div class="card"><h2>Inside now <small>${g.inside.length}</small></h2><ul class="list">${g.inside.map((v) => visitorRow(v, `<button class="btn small primary" data-gx="${v.id}">Exit</button>`)).join('') || '<li class="muted">Nobody inside</li>'}</ul></div>
+      <div class="card"><h2>Today <small>${g.today.length} entries</small></h2><ul class="list">${g.today.filter((v) => ['left', 'denied', 'collected'].includes(v.status)).slice(0, 30).map((v) => visitorRow(v)).join('') || '<li class="muted">—</li>'}</ul></div>`;
+    const actv = (sel, action, msg) => $$(sel).forEach((b) => (b.onclick = async () => { try { await api(`/api/visitors/${b.dataset[Object.keys(b.dataset)[0]]}/${action}`, { method: 'POST' }); if (msg) toast(msg); draw(); } catch (err) { fail(err); draw(); } }));
+    actv('[data-ga]', 'allow', 'Let in'); actv('[data-gd]', 'deny', 'Sent back'); actv('[data-gx]', 'exit', 'Exit marked'); actv('[data-gc]', 'collected', 'Marked collected');
+  };
+  clearInterval(GATE_POLL); GATE_POLL = setInterval(draw, 6000); draw();
+}
+async function walkinForm(kind) {
+  const units = await gateUnits();
+  const [ic, kl] = VKIND[kind];
+  const sheet = formModal({
+    title: `${ic} ${kl} at the gate`, submit: 'Save entry', values: { kind, people: 1, company: kind === 'delivery' ? 'Swiggy' : '' },
+    fields: [
+      ...(kind === 'delivery' ? [{ name: 'company', label: 'From', type: 'select', options: COMPANIES.map((c) => [c, c]) }] : kind === 'cab' ? [{ name: 'company', label: 'Cab company', ph: 'Ola, Uber, Rapido…' }] : []),
+      { name: 'unit_id', label: 'Going to', type: 'select', options: unitOpts(units) },
+      { legend: 'Person', cols: true, fields: [{ name: 'name', label: kind === 'delivery' ? 'Delivery person name' : 'Name', full: true }, { name: 'phone', label: 'Mobile', type: 'tel' },
+        { name: 'people', label: 'How many people', type: 'number', step: 1 }, { name: 'vehicle_no', label: 'Vehicle no.', full: true, ph: 'e.g. RJ14 AB 1234' }] },
+      { name: 'photo', label: 'Photo (optional)', type: 'file', capture: true },
+      ...(kind === 'delivery' ? [{ name: 'leave_at_gate', label: 'Keep the parcel at the gate (delivery person doesn\'t go in)', type: 'checkbox' }] : []),
+      { name: 'skip_approval', label: 'Tenant already said OK on the phone', type: 'checkbox' },
+      { name: 'note', label: 'Note' },
+    ],
+    onSubmit: async (d) => {
+      d.kind = kind;
+      const r = await api('/api/visitors', { body: d }); closeModal();
+      if (r.status === 'waiting') {
+        const s2 = openModal(`<h3>Asked ${esc(r.tenant.name)} to OK</h3><p>They get a prompt in the Kiraya app. This screen updates when they answer.</p>
+          <div class="actions"><a class="btn" href="tel:+91${esc(r.tenant.phone)}">Call ${esc(r.tenant.name.split(' ')[0])}</a><button class="btn primary" style="flex:1" id="okw">OK</button></div>`);
+        $('#okw', s2).onclick = closeModal;
+      } else toast(r.status === 'at_gate' ? 'Parcel kept at gate' : 'Entry saved');
+      route();
+    },
+  });
+  return sheet;
+}
+async function passCheck(code) {
+  const r = await api('/api/passes/check', { body: { code } });
+  const p = r.pass;
+  if (!r.ok) {
+    openModal(`<h3 class="red">✗ Not valid</h3><p style="font-size:17px">${esc(r.reason)}</p>${p ? `<p class="muted">${esc(p.name)} → ${esc(p.unit_label || 'Building')}</p>` : ''}<div class="actions"><button class="btn primary block" onclick="closeModal()">OK</button></div>`);
+    return;
+  }
+  const [ic, kl] = VKIND[p.kind] || ['➕', ''];
+  formModal({
+    title: '✓ Valid pass', submit: 'Let in', values: { people: p.people },
+    extra: '',
+    fields: [{ name: 'people', label: 'How many people', type: 'number', step: 1 }, { name: 'vehicle_no', label: 'Vehicle no. (optional)' }, { name: 'photo', label: 'Photo (optional)', type: 'file', capture: true }],
+    onSubmit: async (d) => { await api('/api/passes/use', { body: { ...d, code } }); closeModal(); toast(`${p.name} let in`); route(); },
+  });
+  $('#modal .sheet h3').insertAdjacentHTML('afterend', `<div class="card" style="background:var(--green-2);border-color:var(--green)"><div style="font-size:19px;font-weight:700">${ic} ${esc(p.name)}${p.company ? ' · ' + esc(p.company) : ''}</div>
+    <div>${kl}${p.people > 1 ? ' ×' + p.people : ''} → <b>${esc(p.unit_label || 'Building')}</b>${p.tenant ? ' (' + esc(p.tenant) + ')' : ''}</div><div class="hint">Invited by ${esc(p.created_by)} · ${p.regular ? 'regular pass' : 'one-time pass'}${p.phone ? ' · ' + esc(p.phone) : ''}</div></div>`);
+}
+
+// ---------- visitor log & passes (owner / gate) ----------
+let VLOG = { tab: 'today', date: null };
+async function visitorLogPage() {
+  setTop('Visitors', { back: isOwner() ? 'more' : 'gate', actions: '<button id="newpass">+ Pass</button>' });
+  const date = VLOG.date || todayStr();
+  let body;
+  if (VLOG.tab === 'passes') {
+    const ps = await api('/api/passes?all=1');
+    body = passList(ps, true);
+  } else {
+    const list = await api('/api/visitors' + (VLOG.tab === 'inside' ? '?status=inside' : '?date=' + date));
+    body = `${VLOG.tab === 'today' ? `<input type="date" id="vd" value="${date}" style="margin-bottom:12px">` : ''}
+      <div class="card" style="padding:4px 14px"><ul class="list">${list.map((v) => visitorRow(v)).join('') || '<li class="empty">No visitors</li>'}</ul></div>`;
+  }
+  view(`<div class="seg"><button data-v="today" class="${VLOG.tab === 'today' ? 'on' : ''}">By day</button><button data-v="inside" class="${VLOG.tab === 'inside' ? 'on' : ''}">Inside now</button><button data-v="passes" class="${VLOG.tab === 'passes' ? 'on' : ''}">Passes</button></div>${body}`);
+  $$('[data-v]').forEach((b) => (b.onclick = () => { VLOG.tab = b.dataset.v; route(); }));
+  $('#vd') && ($('#vd').onchange = (e) => { VLOG.date = e.target.value; route(); });
+  $('#newpass').onclick = async () => passForm(await gateUnits());
+  bindPassButtons();
+}
+
+// ---------- passes (shared) ----------
+function passValidity(p) {
+  if (p.regular) {
+    const days = p.days ? p.days.split(',').map((d) => WEEKDAYS.find(([k]) => k === d)?.[1]).filter(Boolean).join(', ') : 'Every day';
+    return `${days}${p.time_from ? ` · ${p.time_from}–${p.time_to || '23:59'}` : ''} · till ${niceDate(p.valid_to.slice(0, 10))}`;
+  }
+  return p.valid_from.slice(0, 10) === p.valid_to.slice(0, 10) ? `${niceDate(p.valid_from.slice(0, 10))}, ${p.valid_from.slice(11)}–${p.valid_to.slice(11)}` : `${niceDate(p.valid_from.slice(0, 10))} ${p.valid_from.slice(11)} → ${niceDate(p.valid_to.slice(0, 10))} ${p.valid_to.slice(11)}`;
+}
+function passList(ps, showUnit) {
+  return `<div class="card" style="padding:4px 14px"><ul class="list">${ps.map((p) => {
+    const [ic, kl] = VKIND[p.kind] || ['➕', ''];
+    const st = p.status === 'active' ? (p.expired ? 'expired' : p.valid_now ? 'valid now' : 'active') : p.status;
+    return `<li><div class="avatar">${ic}</div><div class="main"><div class="t">${esc(p.name)} <span class="pill ${st === 'valid now' ? 'paid' : st === 'active' ? 'partial' : ''}">${esc(st)}</span></div>
+      <div class="s">${p.regular ? 'Regular' : 'One-time'} ${kl.toLowerCase()}${showUnit ? ' → ' + esc(p.unit_label || 'Building') : ''} · ${esc(passValidity(p))}${p.uses ? ` · used ${p.uses}×` : ''}</div>
+      ${p.status === 'active' && !p.expired ? `<div style="font-size:20px;font-weight:800;letter-spacing:4px;margin-top:2px">${esc(p.code)}</div>` : ''}</div>
+      ${p.status === 'active' && !p.expired ? `<div style="display:flex;flex-direction:column;gap:4px"><button class="btn small wa" data-psh="${p.id}">Share</button><button class="btn small" data-pcx="${p.id}">Cancel</button></div>` : ''}</li>`;
+  }).join('') || '<li class="empty">No passes yet. Make a pass so your guest, maid or delivery can walk in with a code.</li>'}</ul></div>`;
+}
+let PASS_CACHE = [];
+function bindPassButtons() {
+  $$('[data-pcx]').forEach((b) => (b.onclick = async () => { if (await confirmBox('Cancel this pass? The code will stop working.', 'Cancel pass')) { await api('/api/passes/' + b.dataset.pcx, { method: 'DELETE' }).catch(fail); route(); } }));
+  $$('[data-psh]').forEach((b) => (b.onclick = async () => {
+    const all = await api('/api/passes'); const p = all.find((x) => String(x.id) === b.dataset.psh); if (p) sharePass(p);
+  }));
+}
+function sharePass(p) {
+  const who = STATE.user.role === 'tenant' ? STATE.user.name : STATE.business;
+  const text = `Namaste ${p.name}, ${who} has made a gate pass for you${p.unit_label ? ` to ${p.unit_label}` : ''}, ${STATE.business}.\n\nShow this code to the guard: *${p.code}*\nValid: ${passValidity(p)}`;
+  if (p.phone) window.open(`https://wa.me/91${p.phone}?text=${encodeURIComponent(text)}`, '_blank'); else share(text);
+}
+function passForm(units) {
+  const tomorrow = (() => { const d = new Date(); d.setMonth(d.getMonth() + 3); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; })();
+  const nowLocal = (() => { const d = new Date(); return `${todayStr()}T${pad(d.getHours())}:${pad(d.getMinutes())}`; })();
+  const sheet = formModal({
+    title: 'Make a gate pass', submit: 'Make pass', values: { regular: '0', kind: 'guest', people: 1, valid_from: nowLocal, valid_to: `${todayStr()}T23:59`, till: tomorrow, time_from: '07:00', time_to: '11:00' },
+    fields: [
+      ...(units ? [{ name: 'unit_id', label: 'For flat / unit', type: 'select', options: [['', '— Building / owner —'], ...units.map((u) => [u.id, `${u.pname} – ${u.name}${u.tenant ? ' · ' + u.tenant : ''}`])] }] : []),
+      { name: 'regular', label: 'Pass type', type: 'select', options: [['0', 'One visit (guest, delivery, cab)'], ['1', 'Regular — maid, cook, milkman, driver, tutor']] },
+      { name: 'kind', label: 'Who', type: 'select', options: Object.entries(VKIND).map(([k, [ic, l]]) => [k, `${ic} ${l}`]) },
+      { legend: 'Visitor', cols: true, fields: [{ name: 'name', label: 'Name', req: true, full: true }, { name: 'phone', label: 'Mobile (to send the pass)', type: 'tel' }, { name: 'people', label: 'People', type: 'number', step: 1 }, { name: 'company', label: 'Company (for deliveries)', full: true, ph: 'e.g. Amazon' }] },
+      { legend: 'When (one visit)', cols: true, fields: [{ name: 'valid_from', label: 'From', type: 'datetime-local', full: true }, { name: 'valid_to', label: 'Till', type: 'datetime-local', full: true }] },
+      { legend: 'When (regular)', cols: true, fields: [...WEEKDAYS.map(([k, l]) => ({ name: 'd' + k, label: l, type: 'checkbox' })), { name: 'time_from', label: 'From time', type: 'time' }, { name: 'time_to', label: 'To time', type: 'time' }, { name: 'till', label: 'Pass valid till', type: 'date', full: true }] },
+      { name: 'note', label: 'Note for the guard (optional)' },
+    ],
+    onSubmit: async (d) => {
+      const reg = d.regular === '1';
+      const body = { unit_id: d.unit_id, regular: reg, kind: d.kind, name: d.name, phone: d.phone, people: d.people, company: d.company, note: d.note };
+      if (reg) Object.assign(body, { days: WEEKDAYS.map(([k]) => k).filter((k) => d['d' + k]), time_from: d.time_from, time_to: d.time_to, valid_from: todayStr(), valid_to: d.till + ' 23:59' });
+      else Object.assign(body, { valid_from: d.valid_from, valid_to: d.valid_to });
+      const r = await api('/api/passes', { body }); closeModal();
+      const p = (await api('/api/passes')).find((x) => x.id === r.id);
+      const s2 = openModal(`<h3>Pass ready</h3><p>${esc(p.name)} shows this code at the gate:</p><p style="font-size:40px;font-weight:800;letter-spacing:8px;text-align:center;margin:6px 0">${esc(p.code)}</p>
+        <p class="hint" style="text-align:center">${esc(passValidity(p))}</p><div class="actions"><button class="btn wa" id="shp">Send on WhatsApp</button><button class="btn primary" style="flex:1" id="okp">Done</button></div>`);
+      $('#shp', s2).onclick = () => sharePass(p); $('#okp', s2).onclick = () => { closeModal(); route(); };
+    },
+  });
+  const fs = $$('fieldset', sheet); const oneFs = fs.find((f) => f.textContent.includes('When (one visit)')); const regFs = fs.find((f) => f.textContent.includes('When (regular)'));
+  const sel = $('[name=regular]', sheet);
+  const sync = () => { const reg = sel.value === '1'; oneFs.hidden = reg; regFs.hidden = !reg; if (reg && $('[name=kind]', sheet).value === 'guest') $('[name=kind]', sheet).value = 'service'; };
+  sel.onchange = sync; sync();
+  WEEKDAYS.slice(0, 6).forEach(([k]) => { $(`[name=d${k}]`, sheet).checked = true; });
+}
+
+// ---------- tenant: visitors ----------
+let VWATCH = null; const VSEEN = new Set();
+function startVisitorWatch() {
+  if (VWATCH) return;
+  const check = async () => {
+    if (!STATE.user || STATE.user.role !== 'tenant') { clearInterval(VWATCH); VWATCH = null; return; }
+    const w = await api('/api/visitors?status=waiting').catch(() => null); if (!w) return;
+    const fresh = w.filter((v) => !VSEEN.has(v.id));
+    fresh.forEach((v) => VSEEN.add(v.id));
+    if (fresh.length && $('#modal').hidden) { navigator.vibrate?.([300, 150, 300]); approvalPrompt(fresh[0]); }
+  };
+  VWATCH = setInterval(check, 8000); check();
+}
+function approvalPrompt(v) {
+  const [ic, kl] = VKIND[v.kind] || ['➕', ''];
+  const s = openModal(`<h3>${ic} Someone is at the gate</h3>
+    ${v.photo ? `<img class="photo" src="/uploads/${esc(v.photo)}" alt="" style="max-height:260px;margin:0 auto 10px">` : ''}
+    <div style="font-size:20px;font-weight:700">${esc(v.name)}${v.company && v.company !== v.name ? ' · ' + esc(v.company) : ''}</div>
+    <div class="muted">${kl}${v.people > 1 ? ` · ${v.people} people` : ''}${v.phone ? ' · ' + esc(v.phone) : ''}${v.vehicle_no ? ' · ' + esc(v.vehicle_no) : ''} · ${hhmm(v.arrived_at)}</div>
+    <div class="actions" style="margin-top:16px"><button class="btn danger" data-a="deny" style="flex:1">✗ Deny</button>${v.kind === 'delivery' ? '<button class="btn" data-a="leave_at_gate" style="flex:1">Keep at gate</button>' : ''}<button class="btn primary" data-a="allow" style="flex:1">✓ Allow</button></div>`);
+  $$('[data-a]', s).forEach((b) => (b.onclick = async () => { try { await api(`/api/visitors/${v.id}/${b.dataset.a}`, { method: 'POST' }); toast(b.dataset.a === 'deny' ? 'Denied' : 'Guard informed'); } catch (e) { fail(e); } closeModal(); if (location.hash === '#visitors' || location.hash === '') route(); }));
+}
+async function myVisitors() {
+  setTop('Visitors');
+  const [waiting, passes, hist] = await Promise.all([api('/api/visitors?status=waiting'), api('/api/passes'), api('/api/visitors')]);
+  view(`${waiting.length ? `<div class="card" style="border-color:var(--amber)"><h2>At the gate now</h2><ul class="list">${waiting.map((v) => visitorRow(v, `<button class="btn small primary" data-open="${v.id}">Answer</button>`)).join('')}</ul></div>` : ''}
+    <button class="btn primary block" id="np" style="margin-bottom:12px">+ Make a gate pass</button>
+    <p class="hint" style="margin-top:-4px">Expecting a guest, delivery or cab? Make a pass and send them the code, and the guard lets them in without calling you. Use a regular pass for a maid, cook, milkman or driver.</p>
+    <h3 style="font-size:15px;margin:16px 2px 8px">My passes</h3>${passList(passes, false)}
+    <h3 style="font-size:15px;margin:16px 2px 8px">Visitor history</h3>
+    <div class="card" style="padding:4px 14px"><ul class="list">${hist.filter((v) => v.status !== 'waiting').map((v) => `${visitorRow(v).replace('came ', niceDate(v.arrived_at.slice(0, 10)) + ' ')}`).join('') || '<li class="empty">No visitors yet</li>'}</ul></div>`);
+  $('#np').onclick = () => passForm(null);
+  $$('[data-open]').forEach((b) => (b.onclick = () => approvalPrompt(waiting.find((v) => String(v.id) === b.dataset.open))));
+  bindPassButtons();
 }
 
 // ---------- profile & verification (tenants and staff) ----------

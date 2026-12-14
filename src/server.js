@@ -11,6 +11,7 @@ const B = require('./billing');
 const { billPdf, receiptPdf, upiLink, money } = require('./pdf');
 const G = require('./gdrive');
 const PR = require('./profiles');
+const VIS = require('./visitors');
 
 const app = express();
 app.set('trust proxy', true);
@@ -175,6 +176,12 @@ app.get('/api/dashboard', staffOrOwner, (req, res) => {
     if (!isOwner) { delete d.gdrive; if (!P.includes('expenses')) delete d.expenses; if (!P.includes('tenants')) d.vacant = []; }
     d.salaries_due = P.includes('salary') ? salariesDue() : [];
     d.verify_pending = isOwner ? PR.pendingList() : P.includes('tenants') ? PR.pendingList().filter((x) => x.type === 'tenant') : [];
+    if (isOwner || P.includes('gate')) {
+      const today = B.today();
+      d.visitors = { today: db.prepare('SELECT COUNT(*) c FROM visitors WHERE substr(arrived_at,1,10) = ?').get(today).c,
+        inside: db.prepare("SELECT COUNT(*) c FROM visitors WHERE status = 'inside'").get().c,
+        waiting: db.prepare("SELECT COUNT(*) c FROM visitors WHERE status = 'waiting'").get().c };
+    }
     d.perms = P; d.role = req.user.role;
     return send(d);
   };
@@ -473,7 +480,7 @@ app.post('/api/tickets/:id/comments', anyUser, wrap((req, res) => {
 }));
 app.get('/uploads/:file', anyUser, (req, res) => {
   const f = path.basename(req.params.file);
-  const prof = PR.canOpenFile(req.user, f); // profile photos & ID documents have their own rules
+  const prof = PR.canOpenFile(req.user, f) ?? canOpenVisitorPhoto(req.user, f); // profile, ID and visitor photos have their own rules
   if (prof === false) return res.status(404).end();
   if (prof === true) return res.set('Cache-Control', 'private, max-age=86400').sendFile(path.join(UPLOADS, f), (e) => e && res.status(404).end());
   if (req.user.role === 'staff' && !req.user.perms.includes('repairs')) return res.status(404).end();
@@ -483,6 +490,9 @@ app.get('/uploads/:file', anyUser, (req, res) => {
   }
   res.sendFile(path.join(UPLOADS, f), (e) => e && res.status(404).end());
 });
+
+// ---------- gate & visitors ----------
+const canOpenVisitorPhoto = VIS.register(app, { can, anyUser, wrap, unitLabel, saveImage, who });
 
 // ---------- profiles & verification ----------
 const profileType = (req) => { if (!['tenant', 'staff'].includes(req.params.type)) throw new Error('Unknown profile'); return req.params.type; };

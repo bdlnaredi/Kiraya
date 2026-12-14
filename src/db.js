@@ -234,7 +234,54 @@ db.exec(`CREATE TABLE IF NOT EXISTS documents (
   created_at TEXT DEFAULT (datetime('now','localtime'))
 )`);
 
-const PERMS = ['rent', 'tenants', 'repairs', 'salary', 'expenses'];
+db.exec(`
+CREATE TABLE IF NOT EXISTS passes (
+  id INTEGER PRIMARY KEY,
+  code TEXT NOT NULL,
+  tenant_id INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+  kind TEXT DEFAULT 'guest',
+  name TEXT NOT NULL,
+  phone TEXT DEFAULT '',
+  company TEXT DEFAULT '',
+  people INTEGER DEFAULT 1,
+  valid_from TEXT NOT NULL,
+  valid_to TEXT NOT NULL,
+  regular INTEGER DEFAULT 0,
+  days TEXT DEFAULT '',
+  time_from TEXT DEFAULT '',
+  time_to TEXT DEFAULT '',
+  uses INTEGER DEFAULT 0,
+  status TEXT DEFAULT 'active',
+  note TEXT DEFAULT '',
+  created_by TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS passes_code ON passes(code);
+CREATE TABLE IF NOT EXISTS visitors (
+  id INTEGER PRIMARY KEY,
+  kind TEXT DEFAULT 'guest',
+  name TEXT NOT NULL,
+  phone TEXT DEFAULT '',
+  company TEXT DEFAULT '',
+  people INTEGER DEFAULT 1,
+  vehicle_no TEXT DEFAULT '',
+  unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+  tenant_id INTEGER REFERENCES tenants(id) ON DELETE SET NULL,
+  pass_id INTEGER REFERENCES passes(id) ON DELETE SET NULL,
+  photo TEXT,
+  status TEXT DEFAULT 'waiting',
+  decided_by TEXT DEFAULT '',
+  note TEXT DEFAULT '',
+  guard TEXT DEFAULT '',
+  arrived_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M','now','localtime')),
+  entry_at TEXT,
+  exit_at TEXT
+);
+CREATE INDEX IF NOT EXISTS visitors_status ON visitors(status);
+`);
+
+const PERMS = ['rent', 'tenants', 'repairs', 'salary', 'expenses', 'gate'];
 
 const DEFAULT_SETTINGS = {
   business_name: 'My Rentals',
@@ -261,6 +308,7 @@ const DEFAULT_SETTINGS = {
   auto_generate: '1',
   app_link: 'https://github.com/bdlnaredi/kiraya/releases/latest/download/Kiraya.apk',
   receipt_footer: 'Thank you!',
+  visitor_approval: 'guests', // all | guests | none — whose entry the tenant must approve
 };
 
 function getSettings() {

@@ -18,6 +18,11 @@ A self-hosted app to track and collect rent from tenants. The server runs in Doc
 - **Staff & salaries**: guards, sweepers, a manager, a caretaker and others, each with a monthly salary and pay day. Pay salary, advance or bonus; every payment is also added to expenses. The home screen lists salaries still to pay
 - **Staff logins**: give any staff member their own login (mobile number and a 6-digit PIN), and tick what they may do: rent collection, tenants, repairs, salaries, expenses. Payments they collect show "collected by" with their name. Only the owner can change settings, see reports, delete entries or manage backups
 - **Google Drive backup**: an automatic backup every night or weekly, of all data plus repair photos, to a *Kiraya Backups* folder in your Drive. It keeps the last 30 backups (you can change this), and you can restore any backup with one tap
+- **Gate & visitors**, like the neighbourhood apps:
+  - **Guards:** a staff login with the *Gate* permission. They log walk-ins with one tap (delivery from Swiggy, Zomato, Amazon and others; guest; cab; service/maid; other), with photo, flat, people and vehicle number. They mark exits, keep parcels at the gate, and see who is inside now
+  - **Tenant approval:** the tenant gets a "Someone is at the gate" prompt with the photo, and taps Allow, Deny or Keep at gate. The guard's screen updates by itself. Settings decides who needs approval: guests only (default), everyone, or nobody
+  - **Passes in advance:** tenants (and the owner) make a gate pass, one visit or regular (maid, cook, milkman, driver, with weekdays and times), and share the 6-digit code on WhatsApp. The guard types in the code, Kiraya checks it's valid right now, and the visitor goes in. One-time passes can't be reused
+  - **Visitor log:** a log by day for the owner and guards, and visit history for each tenant
 - **Profiles & verification** for tenants and staff:
   - **Profile:** a photo plus personal details (father's/husband's name, date of birth, permanent address, occupation and workplace, vehicle number, emergency contact, family members), with a completeness meter
   - **Documents:** Aadhaar, PAN, voter ID, driving licence, passport, police verification form, rent agreement and others, each as front/back photos (straight from the camera) or a PDF
