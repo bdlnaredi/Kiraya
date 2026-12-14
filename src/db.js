@@ -281,6 +281,46 @@ CREATE TABLE IF NOT EXISTS visitors (
 CREATE INDEX IF NOT EXISTS visitors_status ON visitors(status);
 `);
 
+db.exec(`
+CREATE TABLE IF NOT EXISTS push_tokens (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, updated_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS notices (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, body TEXT DEFAULT '', photo TEXT, pinned INTEGER DEFAULT 0, property_id INTEGER,
+  created_by TEXT DEFAULT '', created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M','now','localtime')));
+CREATE TABLE IF NOT EXISTS notice_reads (notice_id INTEGER NOT NULL REFERENCES notices(id) ON DELETE CASCADE, user_id INTEGER NOT NULL, read_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M','now','localtime')), PRIMARY KEY (notice_id, user_id));
+CREATE TABLE IF NOT EXISTS polls (
+  id INTEGER PRIMARY KEY, question TEXT NOT NULL, options TEXT NOT NULL, multi INTEGER DEFAULT 0, anonymous INTEGER DEFAULT 0, closes_at TEXT,
+  status TEXT DEFAULT 'open', created_by TEXT DEFAULT '', created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M','now','localtime')));
+CREATE TABLE IF NOT EXISTS poll_votes (poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE, user_id INTEGER NOT NULL, option_idx INTEGER NOT NULL, voted_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M','now','localtime')), PRIMARY KEY (poll_id, user_id, option_idx));
+CREATE TABLE IF NOT EXISTS posts (
+  id INTEGER PRIMARY KEY, user_id INTEGER, author TEXT NOT NULL, unit_label TEXT DEFAULT '', kind TEXT DEFAULT 'general', text TEXT NOT NULL, photo TEXT,
+  status TEXT DEFAULT 'open', created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M','now','localtime')));
+CREATE TABLE IF NOT EXISTS post_comments (id INTEGER PRIMARY KEY, post_id INTEGER NOT NULL REFERENCES posts(id) ON DELETE CASCADE, user_id INTEGER, author TEXT NOT NULL, text TEXT NOT NULL,
+  created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M','now','localtime')));
+CREATE TABLE IF NOT EXISTS sos (
+  id INTEGER PRIMARY KEY, user_id INTEGER, name TEXT NOT NULL, phone TEXT DEFAULT '', unit_id INTEGER, kind TEXT DEFAULT 'Emergency', note TEXT DEFAULT '',
+  status TEXT DEFAULT 'open', acked_by TEXT DEFAULT '', acked_at TEXT, resolved_by TEXT DEFAULT '', resolved_at TEXT,
+  created_at TEXT DEFAULT (strftime('%Y-%m-%d %H:%M','now','localtime')));
+CREATE TABLE IF NOT EXISTS helpers (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT DEFAULT '', kind TEXT DEFAULT 'Maid', photo TEXT, code TEXT NOT NULL, active INTEGER DEFAULT 1,
+  added_by TEXT DEFAULT '', notes TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS helper_units (helper_id INTEGER NOT NULL REFERENCES helpers(id) ON DELETE CASCADE, unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE, PRIMARY KEY (helper_id, unit_id));
+CREATE TABLE IF NOT EXISTS helper_attendance (
+  id INTEGER PRIMARY KEY, helper_id INTEGER NOT NULL REFERENCES helpers(id) ON DELETE CASCADE, date TEXT NOT NULL, in_at TEXT, out_at TEXT, guard TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS parking_slots (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, property_id INTEGER REFERENCES properties(id) ON DELETE SET NULL, kind TEXT DEFAULT 'Car',
+  unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL, vehicle_no TEXT DEFAULT '', notes TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS amenities (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, description TEXT DEFAULT '', open_from TEXT DEFAULT '06:00', open_to TEXT DEFAULT '22:00',
+  charge REAL DEFAULT 0, charge_per TEXT DEFAULT 'booking', deposit REAL DEFAULT 0, needs_approval INTEGER DEFAULT 1, max_hours REAL DEFAULT 0, active INTEGER DEFAULT 1, rules TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS bookings (
+  id INTEGER PRIMARY KEY, amenity_id INTEGER NOT NULL REFERENCES amenities(id) ON DELETE CASCADE, tenant_id INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  booked_by TEXT DEFAULT '', date TEXT NOT NULL, start TEXT NOT NULL, end TEXT NOT NULL, people INTEGER DEFAULT 0, purpose TEXT DEFAULT '',
+  status TEXT DEFAULT 'pending', charge REAL DEFAULT 0, charge_id INTEGER, note TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS charges (
+  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, date TEXT NOT NULL, amount REAL NOT NULL, note TEXT DEFAULT '',
+  source TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')));
+`);
+
 const PERMS = ['rent', 'tenants', 'repairs', 'salary', 'expenses', 'gate'];
 
 const DEFAULT_SETTINGS = {
@@ -308,6 +348,7 @@ const DEFAULT_SETTINGS = {
   auto_generate: '1',
   app_link: 'https://github.com/bdlnaredi/kiraya/releases/latest/download/Kiraya.apk',
   receipt_footer: 'Thank you!',
+  push_service_account: '', // Firebase service account JSON (never sent to the browser)
   visitor_approval: 'guests', // all | guests | none — whose entry the tenant must approve
 };
 

@@ -12,6 +12,11 @@ const { billPdf, receiptPdf, upiLink, money } = require('./pdf');
 const G = require('./gdrive');
 const PR = require('./profiles');
 const VIS = require('./visitors');
+const PUSH = require('./push');
+const COMM = require('./community');
+const HELP = require('./helpers');
+const AMEN = require('./amenities');
+const { notify } = PUSH;
 
 const app = express();
 app.set('trust proxy', true);
@@ -154,10 +159,10 @@ function saveImage(dataUrl) {
 function canSeeTenant(req, tenantId) { return req.user.role === 'owner' || (req.user.role === 'staff' && req.user.perms.includes('rent')) || req.user.tenant_id === tenantId; }
 
 // ---------- settings ----------
-const publicSettings = () => Object.fromEntries(Object.entries(getSettings()).filter(([k]) => !k.startsWith('gdrive_')));
+const publicSettings = () => Object.fromEntries(Object.entries(getSettings()).filter(([k]) => !k.startsWith('gdrive_') && k !== 'push_service_account'));
 app.get('/api/settings', owner, (req, res) => res.json(publicSettings()));
 app.put('/api/settings', owner, wrap((req, res) => {
-  setSettings(Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => !k.startsWith('gdrive_'))));
+  setSettings(Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => !k.startsWith('gdrive_') && k !== 'push_service_account')));
   res.json(publicSettings());
 }));
 
@@ -182,6 +187,9 @@ app.get('/api/dashboard', staffOrOwner, (req, res) => {
         inside: db.prepare("SELECT COUNT(*) c FROM visitors WHERE status = 'inside'").get().c,
         waiting: db.prepare("SELECT COUNT(*) c FROM visitors WHERE status = 'waiting'").get().c };
     }
+    d.sos = db.prepare("SELECT COUNT(*) c FROM sos WHERE status <> 'resolved'").get().c;
+    d.bookings_pending = (isOwner || P.includes('tenants')) ? db.prepare("SELECT COUNT(*) c FROM bookings WHERE status = 'pending'").get().c : 0;
+    d.push_configured = isOwner ? !!PUSH.account() : undefined;
     d.perms = P; d.role = req.user.role;
     return send(d);
   };
@@ -347,7 +355,9 @@ app.get('/api/bills/:id', can('rent'), wrap((req, res) => {
 }));
 app.post('/api/bills/generate', can('rent'), wrap((req, res) => {
   const period = /^\d{4}-\d{2}$/.test(req.body.period || '') ? req.body.period : B.currentPeriod();
-  res.json({ created: B.generateBills(period) });
+  const created = B.generateBills(period);
+  if (created) notifyNewBills(period);
+  res.json({ created });
 }));
 app.put('/api/bills/:id', can('rent'), wrap((req, res) => {
   const b = req.body; const cur = db.prepare('SELECT * FROM bills WHERE id = ?').get(req.params.id); if (!cur) throw new Error('Bill not found');
@@ -388,7 +398,12 @@ app.post('/api/payments', can('rent'), wrap((req, res) => {
 }));
 app.post('/api/payments/:id/:action', can('rent'), wrap((req, res) => {
   if (!['confirm', 'reject'].includes(req.params.action)) throw new Error('Bad action');
-  db.prepare('UPDATE payments SET status = ? WHERE id = ?').run(req.params.action === 'confirm' ? 'confirmed' : 'rejected', req.params.id); res.json({ ok: true });
+  db.prepare('UPDATE payments SET status = ? WHERE id = ?').run(req.params.action === 'confirm' ? 'confirmed' : 'rejected', req.params.id);
+  const pm = db.prepare('SELECT * FROM payments WHERE id = ?').get(req.params.id);
+  if (pm) notify({ tenants: [pm.tenant_id] }, req.params.action === 'confirm'
+    ? { title: `✅ Payment of ${money(pm.amount)} received`, body: 'Your receipt is in the app', path: 'bills', channel: 'general' }
+    : { title: `Payment of ${money(pm.amount)} not found`, body: `UTR ${pm.ref} — please check with the owner`, path: 'bills', channel: 'general' });
+  res.json({ ok: true });
 }));
 app.delete('/api/payments/:id', owner, wrap((req, res) => { db.prepare('DELETE FROM payments WHERE id = ?').run(req.params.id); res.json({ ok: true }); }));
 app.get('/api/payments/:id/pdf', anyUser, wrap(async (req, res) => {
@@ -453,6 +468,7 @@ app.post('/api/tickets', anyUser, wrap((req, res) => {
   const prio = ['low', 'normal', 'high', 'urgent'].includes(b.priority) ? b.priority : 'normal';
   const id = db.prepare('INSERT INTO tickets (tenant_id, unit_id, title, description, category, priority, photo) VALUES (?,?,?,?,?,?,?)')
     .run(tenantId, unitId, str(b.title), str(b.description), str(b.category) || 'Other', prio, saveImage(b.photo)).lastInsertRowid;
+  if (req.user.role === 'tenant') notify({ owner: true, perms: ['repairs'] }, { title: `🔧 ${prio === 'urgent' ? 'URGENT: ' : ''}${str(b.title)}`, body: `${req.user.name} · ${unitLabel(unitId)}`, path: `ticket/${id}`, channel: prio === 'urgent' ? 'gate' : 'general' });
   res.json({ id });
 }));
 app.get('/api/tickets/:id', anyUser, wrap((req, res) => {
@@ -465,6 +481,8 @@ app.put('/api/tickets/:id', can('repairs'), wrap((req, res) => {
   db.prepare("UPDATE tickets SET status = ?, updated_at = datetime('now','localtime'), resolved_at = CASE WHEN ? IN ('resolved','closed') THEN datetime('now','localtime') ELSE NULL END WHERE id = ?")
     .run(st, st, req.params.id);
   db.prepare("INSERT INTO ticket_comments (ticket_id, author_role, author_name, body) VALUES (?, 'system', 'Status', ?)").run(req.params.id, `Status changed to ${st.replace('_', ' ')}`);
+  const tk = db.prepare('SELECT tenant_id, title FROM tickets WHERE id = ?').get(req.params.id);
+  if (tk?.tenant_id) notify({ tenants: [tk.tenant_id] }, { title: `🔧 ${tk.title}`, body: st === 'resolved' ? 'Marked fixed ✓' : `Now: ${st.replace('_', ' ')}`, path: `ticket/${req.params.id}`, channel: 'general' });
   res.json({ ok: true });
 }));
 app.post('/api/tickets/:id/comments', anyUser, wrap((req, res) => {
@@ -475,6 +493,8 @@ app.post('/api/tickets/:id/comments', anyUser, wrap((req, res) => {
     .run(k.id, req.user.role, req.user.name, str(req.body.body), saveImage(req.body.photo));
   // tenant reopening a resolved ticket
   if (req.user.role === 'tenant' && k.status === 'resolved') db.prepare("UPDATE tickets SET status='open' WHERE id=?").run(k.id);
+  if (req.user.role === 'tenant') notify({ owner: true, perms: ['repairs'] }, { title: `💬 ${req.user.name}: ${k.title}`, body: str(req.body.body).slice(0, 160), path: `ticket/${k.id}`, channel: 'general' });
+  else if (k.tenant_id) notify({ tenants: [k.tenant_id] }, { title: `💬 Update: ${k.title}`, body: str(req.body.body).slice(0, 160), path: `ticket/${k.id}`, channel: 'general' });
   db.prepare("UPDATE tickets SET updated_at = datetime('now','localtime') WHERE id = ?").run(k.id);
   res.json({ ok: true });
 }));
@@ -493,6 +513,10 @@ app.get('/uploads/:file', anyUser, (req, res) => {
 
 // ---------- gate & visitors ----------
 const canOpenVisitorPhoto = VIS.register(app, { can, anyUser, wrap, unitLabel, saveImage, who });
+PUSH.register(app, { owner, anyUser, wrap });
+COMM.register(app, { owner, anyUser, wrap, saveImage, unitLabel });
+HELP.register(app, { owner, anyUser, wrap, saveImage, unitLabel });
+AMEN.register(app, { owner, anyUser, can, wrap, unitLabel });
 
 // ---------- profiles & verification ----------
 const profileType = (req) => { if (!['tenant', 'staff'].includes(req.params.type)) throw new Error('Unknown profile'); return req.params.type; };
@@ -601,7 +625,7 @@ app.get('/api/my', auth('tenant'), (req, res) => {
     deposit_upi_link: upiLink(s, B.depositInfo(t).to_collect, `Deposit ${t.name}`),
     tenant: { name: t.name, phone: t.phone, unit_label: unitLabel(t.unit_id), rent: t.rent, deposit: t.deposit, deposit_paid: t.deposit_paid, agreement_start: t.agreement_start, agreement_end: t.agreement_end, due_day: t.due_day, move_in: t.move_in },
     business: { rent_in_advance: B.isAdvance(s), default_due_day: Number(s.default_due_day) || 25, name: s.business_name, owner_name: s.owner_name, owner_phone: s.owner_phone, upi_id: s.upi_id, upi_name: s.upi_name },
-    ledger: { balance: L.balance, bills: L.bills.slice().reverse(), entries: L.entries },
+    ledger: { balance: L.balance, bills: L.bills.slice().reverse(), charges: L.charges, entries: L.entries },
     payments: db.prepare('SELECT * FROM payments WHERE tenant_id = ? ORDER BY date DESC, id DESC').all(t.id),
     tickets: db.prepare('SELECT * FROM tickets WHERE tenant_id = ? ORDER BY updated_at DESC').all(t.id),
     upi_link: upiLink(s, L.balance > 0 ? L.balance : 0, `Rent ${t.name}`),
@@ -612,6 +636,7 @@ app.post('/api/my/payments', auth('tenant'), wrap((req, res) => {
   if (str(b.ref).length < 4) throw new Error('Enter the UPI transaction / UTR number from your payment app');
   const id = db.prepare("INSERT INTO payments (tenant_id, amount, date, method, ref, note, status, submitted_by, purpose) VALUES (?,?,?,?,?,?,'pending','tenant',?)")
     .run(req.user.tenant_id, num(b.amount), date(b.date) || B.today(), 'upi', str(b.ref), str(b.note), b.purpose === 'deposit' ? 'deposit' : 'rent').lastInsertRowid;
+  notify({ owner: true, perms: ['rent'] }, { title: `₹ ${req.user.name} says they paid ${money(num(b.amount))}`, body: `${b.purpose === 'deposit' ? 'Deposit · ' : ''}UTR ${str(b.ref)} — check your bank and confirm`, path: 'payments', channel: 'general' });
   res.json({ id });
 }));
 
@@ -678,14 +703,31 @@ app.delete('/api/gdrive', owner, wrap((req, res) => { G.disconnect(); res.json(G
 app.get('/healthz', (req, res) => res.send('ok'));
 app.get(/^\/(?!api|uploads).*/, (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
 
+/** Tell tenants about bills made in the last few minutes for this month. */
+function notifyNewBills(period) {
+  const rows = db.prepare("SELECT tenant_id, total, due_date FROM bills WHERE period = ? AND created_at >= datetime('now','localtime','-5 minutes')").all(period);
+  const [y, m] = period.split('-'); const name = new Date(y, m - 1, 1).toLocaleString('en-IN', { month: 'long' });
+  for (const r of rows) notify({ tenants: [r.tenant_id] }, { title: `🧾 ${name} bill: ${money(r.total)}`, body: `Due ${r.due_date}. Tap to pay by UPI.`, path: '', channel: 'general' });
+}
+// Reminder push to everyone with dues (owner/rent staff)
+app.post('/api/reminders/push', can('rent'), wrap((req, res) => {
+  let n = 0;
+  for (const t of db.prepare('SELECT * FROM tenants WHERE active = 1').all()) {
+    const r = reminderFor(t); if (!(r.balance > 0)) continue;
+    notify({ tenants: [t.id] }, { title: `Rent reminder: ${money(r.balance)} due`, body: 'Tap to pay by UPI in the app', path: '', channel: 'general' }); n++;
+  }
+  res.json({ sent: n, configured: !!PUSH.account() });
+}));
+
 // ---------- scheduled jobs ----------
 function dailyJobs() {
   try {
     if (getSettings().auto_generate === '1' && ownerExists()) {
       const cur = B.currentPeriod();
       // This month's bills for anyone still missing one, and next month's bills once they are due soon (rent in advance)
-      const n = B.generateBills(cur) + (B.isAdvance() ? B.generateBills(B.nextPeriod(cur), { onlyDueSoon: true }) : 0);
-      if (n) console.log(`[kiraya] made ${n} bills`);
+      const n1 = B.generateBills(cur); const n2 = B.isAdvance() ? B.generateBills(B.nextPeriod(cur), { onlyDueSoon: true }) : 0;
+      if (n1) notifyNewBills(cur); if (n2) notifyNewBills(B.nextPeriod(cur));
+      if (n1 + n2) console.log(`[kiraya] made ${n1 + n2} bills`);
     }
     const f = B.applyLateFees(); if (f) console.log(`[kiraya] late fee applied on ${f} bills`);
   } catch (e) { console.error('[kiraya] daily job failed', e); }

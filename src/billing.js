@@ -113,26 +113,32 @@ function setReading(billId, curr) {
 function tenantLedger(tenantId) {
   const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
   const bills = db.prepare('SELECT * FROM bills WHERE tenant_id = ? ORDER BY period').all(tenantId);
+  // Extra charges (hall/amenity bookings, one-off charges) are owed like bills
+  const charges = db.prepare('SELECT * FROM charges WHERE tenant_id = ? ORDER BY date, id').all(tenantId);
   const payments = db.prepare("SELECT * FROM payments WHERE tenant_id = ? AND status = 'confirmed' AND COALESCE(purpose,'rent') = 'rent' ORDER BY date, id").all(tenantId);
   const paid = payments.reduce((a, p) => a + p.amount, 0);
   let pool = paid - (t.opening_balance || 0);
   const td = today(); const st = getSettings();
-  for (const b of bills) {
-    b.usage_period = usagePeriod(b.period, st);
-    const covered = Math.max(0, Math.min(b.total, pool));
+  // Payments clear the oldest dues first (bills by month start, charges by date)
+  const dues = [...bills.map((b) => ({ k: `${b.period}-01`, b })), ...charges.map((c) => ({ k: c.date, c }))].sort((x, y) => (x.k < y.k ? -1 : x.k > y.k ? 1 : 0));
+  for (const d of dues) {
+    const x = d.b || d.c; const amt = d.b ? x.total : x.amount;
+    const covered = Math.max(0, Math.min(amt, pool));
     pool -= covered;
-    b.paid_amount = r2(covered);
-    b.balance = r2(b.total - covered);
-    b.status = b.balance <= 0.009 ? 'paid' : (b.due_date < td ? 'overdue' : (covered > 0 ? 'partial' : 'due'));
+    x.paid_amount = r2(covered);
+    x.balance = r2(amt - covered);
+    if (d.b) { x.usage_period = usagePeriod(x.period, st); x.status = x.balance <= 0.009 ? 'paid' : (x.due_date < td ? 'overdue' : (covered > 0 ? 'partial' : 'due')); }
+    else x.status = x.balance <= 0.009 ? 'paid' : 'due';
   }
-  const billed = bills.reduce((a, b) => a + b.total, 0) + (t.opening_balance || 0);
+  const billed = bills.reduce((a, b) => a + b.total, 0) + charges.reduce((a, c) => a + c.amount, 0) + (t.opening_balance || 0);
   const entries = [
     ...(t.opening_balance ? [{ type: 'opening', date: t.move_in || '', label: 'Opening balance', debit: t.opening_balance, credit: 0 }] : []),
     ...bills.map((b) => ({ type: 'bill', id: b.id, date: `${b.period}-01`, label: `Bill ${b.period}`, debit: b.total, credit: 0 })),
+    ...charges.map((c) => ({ type: 'charge', id: c.id, date: c.date, label: c.note || 'Extra charge', debit: c.amount, credit: 0 })),
     ...payments.map((p) => ({ type: 'payment', id: p.id, date: p.date, label: `Paid (${p.method}${p.ref ? ' ' + p.ref : ''})`, debit: 0, credit: p.amount })),
   ].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.type === 'payment' ? 1 : -1));
   let run = 0; for (const e of entries) { run += e.debit - e.credit; e.balance = r2(run); }
-  return { bills, payments, billed: r2(billed), paid: r2(paid), balance: r2(billed - paid), entries };
+  return { bills, charges, payments, billed: r2(billed), paid: r2(paid), balance: r2(billed - paid), entries };
 }
 
 /** Add late fees to unpaid bills past due date + grace days. */

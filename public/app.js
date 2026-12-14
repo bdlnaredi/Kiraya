@@ -128,10 +128,11 @@ async function share(text) {
 // ---------- routing ----------
 const OWNER_TABS = (dot) => [['', '🏠', 'Home'], can('rent', 'tenants') && ['tenants', '👥', 'Tenants'], can('rent') && ['bills', '🧾', 'Bills'],
   can('rent') && ['payments', '₹', 'Payments', dot.pay], can('repairs') && ['repairs', '🔧', 'Repairs', dot.rep], STATE.user?.role === 'staff' && can('gate') && ['gate', '🛡️', 'Gate', dot.gate], ['more', '☰', 'More']].filter(Boolean);
-const TENANT_TABS = [['', '🏠', 'Home'], ['bills', '🧾', 'Bills'], ['visitors', '🚪', 'Visitors'], ['repairs', '🔧', 'Repairs'], ['account', '👤', 'Account']];
+const TENANT_TABS = [['', '🏠', 'Home'], ['bills', '🧾', 'Bills'], ['visitors', '🚪', 'Visitors'], ['community', '🏘️', 'Community'], ['account', '👤', 'Account']];
 let DOTS = { pay: 0, rep: 0, gate: 0 };
-const OWNER_ROUTES = { gate: gatePage, visitors: visitorLogPage, staff: staffPage, member: memberPage, backup: backupPage, '': ownerHome, tenants: tenantsPage, tenant: tenantPage, bills: billsPage, payments: paymentsPage, repairs: repairsPage, ticket: ticketPage, more: morePage, properties: propertiesPage, expenses: expensesPage, reports: reportsPage, reminders: remindersPage, settings: settingsPage };
-const TENANT_ROUTES = { visitors: myVisitors, '': myHome, bills: myBills, repairs: myRepairs, ticket: ticketPage, account: myAccount };
+const SHARED_ROUTES = { notices: noticesPage, polls: pollsPage, board: boardPage, post: postPage, bookings: bookingsPage, helpers: helpersPage, parking: parkingPage, sos: sosPage };
+const OWNER_ROUTES = { ...SHARED_ROUTES, push: pushPage, gate: gatePage, visitors: visitorLogPage, staff: staffPage, member: memberPage, backup: backupPage, '': ownerHome, tenants: tenantsPage, tenant: tenantPage, bills: billsPage, payments: paymentsPage, repairs: repairsPage, ticket: ticketPage, more: morePage, properties: propertiesPage, expenses: expensesPage, reports: reportsPage, reminders: remindersPage, settings: settingsPage };
+const TENANT_ROUTES = { ...SHARED_ROUTES, community: communityHub, visitors: myVisitors, '': myHome, bills: myBills, repairs: myRepairs, ticket: ticketPage, account: myAccount };
 
 async function route() {
   closeModal();
@@ -139,12 +140,14 @@ async function route() {
   const argFull = sub ? `${arg}~${sub}` : arg;
   if (!STATE.user) { setTabs(null); return STATE.setup ? setupPage() : loginPage(); }
   const owner = STATE.user.role !== 'tenant'; // owner and staff share the management screens
-  if (!owner) startVisitorWatch();
+  if (!owner) { startVisitorWatch(); if (Object.keys(SHARED_ROUTES).includes(name) || name === 'repairs' || name === 'ticket') setTabs(TENANT_TABS, 'community'); }
+  else startSosWatch();
+  registerPush();
   if (name !== 'gate') clearInterval(GATE_POLL);
   const routes = owner ? OWNER_ROUTES : TENANT_ROUTES;
   const fn = routes[name] || routes[''];
   setTabs(owner ? OWNER_TABS(DOTS) : TENANT_TABS, routes[name] ? (['tenant'].includes(name) ? 'tenants' : name === 'ticket' ? 'repairs' : name) : '');
-  if (owner && ['properties', 'expenses', 'reports', 'reminders', 'settings', 'backup', 'staff', 'member', 'visitors'].includes(name) || (name === 'gate' && isOwner())) setTabs(OWNER_TABS(DOTS), 'more');
+  if (owner && ['properties', 'expenses', 'reports', 'reminders', 'settings', 'backup', 'staff', 'member', 'visitors', 'push', ...Object.keys(SHARED_ROUTES)].includes(name) || (name === 'gate' && isOwner())) setTabs(OWNER_TABS(DOTS), 'more');
   try { await fn(argFull); } catch (e) { if (e.message !== 'Please log in') view(`<div class="empty">${esc(e.message)}</div>`); }
 }
 window.addEventListener('hashchange', route);
@@ -210,6 +213,9 @@ async function ownerHome() {
     ${d.open_tickets.length ? `<div class="card"><h2>Repair requests <a class="btn small" href="#repairs">All</a></h2><ul class="list">${d.open_tickets.slice(0, 5).map((k) => `
       <li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${esc(k.tenant_name || '')} · ${esc(k.unit_label)} · ${niceDate(k.created_at)}</div></div>${pill(k.priority === 'normal' ? k.status : k.priority)}</li>`).join('')}</ul></div>` : ''}
     ${d.expiring.length ? `<div class="card"><h2>Agreements ending soon</h2><ul class="list">${d.expiring.map((t) => `<li class="tap" data-t="${t.id}"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div><div class="${t.agreement_end < todayStr() ? 'red' : ''}">${niceDate(t.agreement_end)}</div></li>`).join('')}</ul></div>` : ''}
+    ${d.sos ? `<a href="#sos" class="card" style="display:block;background:var(--red);color:#fff;border:0;text-decoration:none"><h2 style="color:#fff;margin:0">🚨 ${d.sos} SOS alert${d.sos > 1 ? 's' : ''} open — tap</h2></a>` : ''}
+    ${d.bookings_pending ? `<div class="card"><h2>📅 ${d.bookings_pending} booking request${d.bookings_pending > 1 ? 's' : ''} <a class="btn small primary" href="#bookings">Review</a></h2></div>` : ''}
+    ${d.push_configured === false ? `<div class="card"><h2>Phone notifications are off</h2><div class="hint" style="margin-top:-4px">Gate alerts, SOS and payments can reach phones even when the app is closed.</div><a class="btn small" href="#push" style="margin-top:8px">Set up</a></div>` : ''}
     ${gateCard(d)}
     ${verifyCard(d)}
     ${depositCard(d)}
@@ -251,7 +257,10 @@ function salaryCard(d) {
 /** Home for staff: only the parts their permissions allow. */
 function staffHome(d) {
   DOTS = { pay: (d.pending_payments || []).length, rep: d.open_tickets.length, gate: d.visitors?.waiting || 0 }; setTabs(OWNER_TABS(DOTS), '');
-  view(`<div class="card"><h2>Namaste ${esc(STATE.user.name.split(' ')[0])}</h2><div class="muted" style="font-size:14px">You can: ${PERM_INFO.filter(([p]) => can(p)).map(([, l]) => esc(l.split(' — ')[0])).join(', ') || 'nothing yet — ask the owner'}</div></div>
+  setTop(STATE.business, { actions: '<button id="sosb" style="background:#c62828">SOS</button>' }); $('#sosb').onclick = raiseSos;
+  view(`${d.sos ? `<a href="#sos" class="card" style="display:block;background:var(--red);color:#fff;border:0;text-decoration:none"><h2 style="color:#fff;margin:0">🚨 ${d.sos} SOS alert${d.sos > 1 ? 's' : ''} open — tap</h2></a>` : ''}
+    ${can('gate') ? '<div class="actions" style="margin:0 0 12px"><a class="btn primary" href="#gate" style="flex:1">🛡️ Open gate</a><a class="btn" href="#helpers">🧹 Daily help</a></div>' : ''}
+    <div class="card"><h2>Namaste ${esc(STATE.user.name.split(' ')[0])}</h2><div class="muted" style="font-size:14px">You can: ${PERM_INFO.filter(([p]) => can(p)).map(([, l]) => esc(l.split(' — ')[0])).join(', ') || 'nothing yet — ask the owner'}</div></div>
     ${can('rent') ? `
     ${d.readings_pending ? `<div class="card"><h2>${d.readings_pending} meter reading${d.readings_pending > 1 ? 's' : ''} to enter</h2><a class="btn primary" href="#bills">Enter readings</a></div>` : ''}
     <div class="stats"><div class="stat hero"><div class="k">Total to collect</div><div class="v">${rs(d.outstanding)}</div></div></div>
@@ -341,7 +350,7 @@ async function tenantPage(arg) {
       ${t.dep.to_collect > 0 ? `<div class="k" style="margin-top:4px">Security deposit still to collect: <b style="color:#fff">${rs(t.dep.to_collect)}</b> (of ${rs(t.dep.agreed)})</div>` : t.dep.agreed ? `<div class="k" style="margin-top:4px">Deposit held: ${rs(t.dep.held)}</div>` : ''}
       ${t.active ? '' : `<div class="hint" style="color:#fff">Moved out ${niceDate(t.move_out)}</div>`}</div></div>
     <div class="actions" style="margin:-2px 0 14px">
-      ${can('rent') ? `<button class="btn primary" id="pay">Record payment</button>${t.active && t.dep.to_collect > 0 ? '<button class="btn" id="depr">Receive deposit</button>' : ''}
+      ${can('rent') ? `<button class="btn primary" id="pay">Record payment</button>${t.active && t.dep.to_collect > 0 ? '<button class="btn" id="depr">Receive deposit</button>' : ''}<button class="btn" id="chg">+ Charge</button>
       <a class="btn wa" target="_blank" href="${esc(t.reminder.whatsapp)}">WhatsApp</a><a class="btn" href="${esc(t.reminder.sms)}">SMS</a>` : ''}<a class="btn" href="tel:+91${esc(ph)}">Call</a>
     </div>
     <div class="seg" id="seg"><button data-s="profile">Profile</button><button data-s="ledger">Ledger</button><button data-s="bills">Bills</button><button data-s="payments">Payments</button><button data-s="repairs">Repairs</button><button data-s="info">Details</button></div>
@@ -385,6 +394,9 @@ async function tenantPage(arg) {
   $$('#seg button').forEach((b) => (b.onclick = () => show(b.dataset.s)));
   $('#pay') && ($('#pay').onclick = () => paymentForm(t.id, Math.max(0, L.balance)));
   $('#depr') && ($('#depr').onclick = () => paymentForm(t.id, t.dep.to_collect, null, 'deposit'));
+  $('#chg') && ($('#chg').onclick = () => formModal({ title: `Extra charge for ${t.name}`, submit: 'Add charge', values: { date: todayStr() }, extra: '<p class="hint">For one-off costs: lost key, damage, extra cleaning… It is added to what they owe.</p>',
+    fields: [{ name: 'amount', label: 'Amount ₹', type: 'number', req: true }, { name: 'note', label: 'For what', req: true }, { name: 'date', label: 'Date', type: 'date' }],
+    onSubmit: async (d) => { await api(`/api/tenants/${t.id}/charges`, { body: d }); closeModal(); toast('Charge added'); route(); } }));
   show(tab === 'profile' ? 'profile' : 'ledger');
 }
 
@@ -536,7 +548,11 @@ function morePage() {
     ${[isOwner() && ['properties', '🏢', 'Buildings & units', 'Add rooms, flats, shops'], can('salary') && ['staff', '🧑‍🔧', 'Staff & salaries', 'Guards, sweepers, manager — logins and pay'],
       can('expenses', 'salary') && ['expenses', '🧰', 'Expenses', can('expenses') ? 'Repairs, tax, bills you pay' : 'Salaries paid'], isOwner() && ['reports', '📊', 'Reports', 'Month-wise income vs spend'],
       can('gate') && ['gate', '🛡️', 'Gate', 'Log visitors & deliveries, check passes'], can('gate') && ['visitors', '🚪', 'Visitor log & passes', 'Who came, when, and passes issued'],
-      can('rent') && ['reminders', '📣', 'Send reminders', 'WhatsApp / SMS everyone with dues'], isOwner() && ['backup', '☁️', 'Google Drive backup', 'Automatic backups and restore'], isOwner() && ['settings', '⚙️', 'Settings', 'UPI, due date, late fee, electricity rate']]
+      can('rent') && ['reminders', '📣', 'Send reminders', 'WhatsApp / SMS / app notification to everyone with dues'],
+      ['notices', '📢', 'Notice board', 'Notices to all tenants, who has read them'], ['polls', '🗳️', 'Polls', 'Ask tenants to vote'],
+      ['bookings', '📅', 'Hall & amenity booking', 'Banquet hall, terrace, guest room…'], ['board', '🏘️', 'Community board', 'Lost & found, for sale, chat'],
+      can('gate') && ['helpers', '🧹', 'Daily help', 'Maids, cooks, drivers — codes and attendance'], ['parking', '🚗', 'Parking', 'Slots, vehicles, find a vehicle'],
+      ['sos', '🚨', 'SOS alerts', 'Emergencies raised — and raise one'], isOwner() && ['push', '🔔', 'Push notifications', 'Alerts on phones even when the app is closed'], isOwner() && ['backup', '☁️', 'Google Drive backup', 'Automatic backups and restore'], isOwner() && ['settings', '⚙️', 'Settings', 'UPI, due date, late fee, electricity rate']]
       .filter(Boolean).map(([h, ic, t, s]) => `<li class="tap" onclick="go('${h}')"><div class="avatar">${ic}</div><div class="main"><div class="t">${t}</div><div class="s">${s}</div></div><span class="muted">›</span></li>`).join('')}</ul></div>
     ${isOwner() ? `<div class="card"><h2>Export & backup</h2><div class="actions">
       <a class="btn small" href="/api/export/payments">Payments CSV</a><a class="btn small" href="/api/export/bills">Bills CSV</a><a class="btn small" href="/api/export/expenses">Expenses CSV</a><a class="btn small" href="/api/export/tenants">Tenants CSV</a>
@@ -548,7 +564,7 @@ function changePassword() {
   formModal({ title: 'Change password / PIN', fields: [{ name: 'old', label: 'Current', type: 'password', req: true }, { name: 'new', label: 'New', type: 'password', req: true }],
     onSubmit: async (d) => { await api('/api/password', { body: d }); closeModal(); toast('Changed'); } });
 }
-async function logout() { await api('/api/logout', { method: 'POST' }); STATE.user = null; go(''); }
+async function logout() { try { const t = window.KirayaApp?.pushToken?.(); if (t) await api('/api/push/unregister', { body: { token: t } }); localStorage.removeItem('kiraya_push'); } catch { /* ignore */ } await api('/api/logout', { method: 'POST' }); STATE.user = null; go(''); }
 
 async function propertiesPage() {
   setTop('Buildings & units', { back: 'more' });
@@ -610,11 +626,12 @@ async function reportsPage() {
 async function remindersPage() {
   setTop('Send reminders', { back: 'more' });
   const list = await api('/api/reminders');
-  view(`<p class="hint" style="margin-top:0">Each button opens WhatsApp or SMS on your phone with the message ready — just press send. The message has the amount and your UPI ID.</p>
+  view(`<button class="btn primary block" id="pushall" style="margin-bottom:10px">🔔 Send app notification to all ${list.length} with dues</button><p class="hint" style="margin-top:0">Or one by one: each button opens WhatsApp or SMS on your phone with the message ready — just press send. The message has the amount and your UPI ID.</p>
     <div class="card" style="padding:4px 14px"><ul class="list">${list.map((r) => `<li><div class="main"><div class="t">${esc(r.name)}</div><div class="s">Due ${rs(r.balance)}</div></div>
       <a class="btn small wa" target="_blank" href="${esc(r.whatsapp)}" data-sent>WhatsApp</a><a class="btn small" href="${esc(r.sms)}" data-sent>SMS</a></li>`).join('') || '<li class="empty">Nobody has dues 🎉</li>'}</ul></div>
     ${list[0] ? `<div class="card"><h2>Message preview</h2><pre style="white-space:pre-wrap;font:inherit;font-size:14px;margin:0">${esc(list[0].text)}</pre></div>` : ''}`);
   $$('[data-sent]').forEach((a) => a.addEventListener('click', () => { a.closest('li').style.opacity = 0.45; }));
+  $('#pushall').onclick = async () => { try { const r = await api('/api/reminders/push', { method: 'POST' }); toast(r.configured ? `Sent to ${r.sent} tenants (those with the Android app)` : 'Set up push notifications first (More → Push notifications)', !r.configured); } catch (e) { fail(e); } };
 }
 
 async function settingsPage() {
@@ -721,12 +738,17 @@ function visitorRow(v, actions = '') {
 async function gatePage() {
   setTop('Gate', { actions: '<button id="glog">Log</button>' });
   GATE_UNITS = null;
-  view(`<div class="card"><h2>Pass code</h2><form id="pcf" class="row"><input name="code" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="6-digit code" style="flex:1;font-size:22px;letter-spacing:6px;text-align:center"><button class="btn primary">Check</button></form></div>
+  view(`<div class="actions" id="gbtns" style="margin:0 0 12px"></div><div class="card"><h2>Pass or daily-help code</h2><form id="pcf" class="row"><input name="code" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="6-digit code" style="flex:1;font-size:22px;letter-spacing:6px;text-align:center"><button class="btn primary">Check</button></form></div>
     <div class="card"><h2>New entry</h2><div class="row" style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px">${Object.entries(VKIND).map(([k, [ic, l]]) => `<button class="btn" data-k="${k}" style="flex-direction:column;min-height:72px"><span style="font-size:24px">${ic}</span>${l}</button>`).join('')}</div></div>
     <div id="glists"><div class="loading">Loading…</div></div>`);
   $('#glog').onclick = () => go('visitors');
   $$('[data-k]').forEach((b) => (b.onclick = () => walkinForm(b.dataset.k)));
-  $('#pcf').onsubmit = async (e) => { e.preventDefault(); const code = e.target.code.value.trim(); if (code.length < 6) return toast('Enter the 6-digit code', true); try { await passCheck(code); e.target.reset(); } catch (err) { fail(err); } };
+  $('#pcf').onsubmit = async (e) => {
+    e.preventDefault(); const code = e.target.code.value.trim(); if (code.length < 6) return toast('Enter the 6-digit code', true);
+    try { const h = await api('/api/helpers/code', { body: { code } }); if (h) helperCard(h); else await passCheck(code); e.target.reset(); } catch (err) { fail(err); }
+  };
+  $('#gbtns').innerHTML = '<a class="btn" href="#helpers" style="flex:1">🧹 Daily help</a><button class="btn" id="vsearch" style="flex:1">🚗 Find vehicle</button>';
+  $('#vsearch').onclick = vehicleSearch;
   const draw = async () => {
     if (location.hash !== '#gate') return clearInterval(GATE_POLL);
     const g = await api('/api/gate').catch(() => null); if (!g || !$('#glists')) return;
@@ -1008,7 +1030,7 @@ async function backupPage() {
     <form id="gcf">${fieldHtml({ name: 'client_id', label: 'Client ID' }, { client_id: g.client_id })}${fieldHtml({ name: 'client_secret', label: 'Client secret', type: 'password', ph: g.has_client ? 'Saved — leave blank to keep' : '' }, {})}
     <button class="btn primary">Save keys</button></form></details>`;
   view(`
-    <div class="card"><h2>Status ${g.connected ? pill('connected') : pill('not connected')}</h2>
+    <div class="card"><h2>Status ${g.connected ? pill('connected') : '<span class="pill due">not connected</span>'}</h2>
       <dl class="kv"><dt>Last backup</dt><dd>${when(g.last_backup)}</dd><dt>Schedule</dt><dd>${g.connected ? (g.auto === 'off' ? 'Off' : g.auto === 'weekly' ? 'Every Sunday 2:30 am' : 'Every night 2:30 am') : '—'}</dd><dt>Keeps</dt><dd>Last ${esc(g.keep)} backups</dd></dl>
       ${g.last_error ? `<p class="red" style="font-size:14px">${esc(g.last_error)}</p>` : ''}
       <p class="hint">Each backup is a .zip with all tenants, bills, payments, expenses and repair photos, saved in a <b>Kiraya Backups</b> folder in your Google Drive. Kiraya can only see the files it puts there.</p>
@@ -1066,11 +1088,13 @@ let MY = null;
 async function loadMy() { MY = await api('/api/my'); return MY; }
 async function myHome() {
   const m = await loadMy();
-  setTop(m.business.name);
+  setTop(m.business.name, { actions: '<button id="sosb" style="background:#c62828">SOS</button>' }); $('#sosb').onclick = raiseSos;
+  const notices = (await api('/api/notices').catch(() => [])).filter((n) => !n.read_by_me).slice(0, 3);
   const bal = m.ledger.balance; const last = m.ledger.bills[0];
   const pending = m.payments.filter((p) => p.status === 'pending');
   view(`<div class="stats"><div class="stat hero"><div class="k">Namaste ${esc(m.tenant.name.split(' ')[0])} · ${esc(m.tenant.unit_label)}</div>
       <div class="v">${bal > 0 ? rs(bal) : bal < 0 ? rs(-bal) + ' advance' : 'All paid ✓'}</div><div class="k">${bal > 0 ? 'Amount due' + (last ? ` · ${monthName(last.period)} bill due ${niceDate(last.due_date)}` : '') : 'Nothing to pay right now'}</div></div></div>
+    ${notices.map((n) => `<a href="#notices" class="card" style="display:block;text-decoration:none;color:inherit;border-color:var(--brand)"><div class="hint">📢 New notice · ${niceDate(n.created_at.slice(0, 10))}</div><div style="font-weight:700;margin-top:2px">${esc(n.title)}</div>${n.body ? `<div class="muted" style="font-size:14px;margin-top:2px">${esc(n.body.slice(0, 140))}${n.body.length > 140 ? '…' : ''}</div>` : ''}</a>`).join('')}
     ${m.profile.verify_status !== 'verified' && m.profile.complete < 100 ? `<div class="card" style="border-color:var(--amber)"><h2>Complete your profile <small>${m.profile.complete}%</small></h2>
       <div class="hint" style="margin-top:-4px">${m.profile.verify_status === 'rejected' ? 'The owner asked you to correct something.' : 'Add your photo, details and Aadhaar card for verification.'}</div><a class="btn primary" href="#account" style="margin-top:10px">Open my profile</a></div>` : ''}
     ${bal > 0 && m.business.upi_id ? `<div class="card"><h2>Pay rent</h2>
@@ -1104,7 +1128,7 @@ async function myBills() {
   const m = await loadMy(); setTop('My bills & receipts');
   view(`<div class="seg"><button class="on" data-s="b">Bills</button><button data-s="p">Payments</button></div><div id="sec"></div>`);
   const secs = {
-    b: () => `<div class="card" style="padding:4px 14px"><ul class="list">${m.ledger.bills.map((b) => `<li><div class="main"><div class="t">${monthName(b.period)} ${pill(b.status)}</div><div class="s">Due ${niceDate(b.due_date)}${b.balance > 0 && b.balance < b.total ? ' · left ' + rs(b.balance) : ''}</div></div>
+    b: () => `${(m.ledger.charges || []).length ? `<div class="card" style="padding:4px 14px"><ul class="list">${m.ledger.charges.slice().reverse().map((c) => `<li><div class="main"><div class="t">${esc(c.note)} ${pill(c.status)}</div><div class="s">Extra charge · ${niceDate(c.date)}</div></div><div class="amt">${rs(c.amount)}</div></li>`).join('')}</ul></div>` : ''}<div class="card" style="padding:4px 14px"><ul class="list">${m.ledger.bills.map((b) => `<li><div class="main"><div class="t">${monthName(b.period)} ${pill(b.status)}</div><div class="s">Due ${niceDate(b.due_date)}${b.balance > 0 && b.balance < b.total ? ' · left ' + rs(b.balance) : ''}</div></div>
       <div class="amt">${rs(b.total)}</div><a class="btn small" target="_blank" href="/api/bills/${b.id}/pdf">PDF</a></li>`).join('') || '<li class="empty">No bills yet</li>'}</ul></div>`,
     p: () => `<div class="card" style="padding:4px 14px"><ul class="list">${m.payments.map((p) => `<li><div class="main"><div class="t">${rs(p.amount)} ${p.purpose === 'deposit' ? '<span class="pill partial">deposit</span>' : ''} ${p.status !== 'confirmed' ? pill(p.status) : ''}</div><div class="s">${niceDate(p.date)} · ${esc(p.method.toUpperCase())}${p.ref ? ' · ' + esc(p.ref) : ''}</div></div>
       ${p.status === 'confirmed' ? `<a class="btn small" target="_blank" href="/api/payments/${p.id}/pdf">Receipt</a>` : ''}</li>`).join('') || '<li class="empty">No payments yet</li>'}</ul></div>`,
@@ -1129,7 +1153,331 @@ async function myAccount() {
   profileView('tenant', STATE.user.tenant_id, $('#pfbox'), () => myAccount());
 }
 
+// ================= COMMUNITY & BUILDING =================
+const isManager = () => isOwner() || (STATE.user?.role === 'staff' && can('tenants'));
+const backTo = () => (STATE.user.role === 'tenant' ? 'community' : 'more');
+
+// ---------- tenant community hub ----------
+async function communityHub() {
+  setTop('Community', { actions: '<button id="sosb" style="background:#c62828">SOS</button>' }); $('#sosb').onclick = raiseSos;
+  const [notices, polls, posts] = await Promise.all([api('/api/notices').catch(() => []), api('/api/polls').catch(() => []), api('/api/posts').catch(() => [])]);
+  const unread = notices.filter((n) => !n.read_by_me).length; const openPolls = polls.filter((p) => !p.closed && !p.mine.length).length;
+  const items = [['notices', '📢', 'Notice board', unread ? `${unread} new` : 'Notices from the owner'], ['polls', '🗳️', 'Polls', openPolls ? `${openPolls} waiting for your vote` : 'Vote on building matters'],
+    ['bookings', '📅', 'Book hall & amenities', 'Banquet hall, terrace, guest room…'], ['helpers', '🧹', 'My daily help', 'Maid, cook, driver — entry code & attendance'],
+    ['parking', '🚗', 'My parking', 'Your slot and vehicle'], ['board', '🏘️', 'Community board', `Lost & found, for sale, chat${posts.length ? ` · ${posts.filter((p) => p.status === 'open').length} posts` : ''}`],
+    ['repairs', '🔧', 'Repairs', 'Report a problem in your unit'], ['sos', '🚨', 'SOS', 'Emergency alarm to guard & owner']];
+  view(`<div class="card" style="padding:4px 14px"><ul class="list">${items.map(([h, ic, t, sub]) => `<li class="tap" onclick="go('${h}')"><div class="avatar">${ic}</div><div class="main"><div class="t">${t}</div><div class="s ${/new|waiting/.test(sub) ? 'red' : ''}">${sub}</div></div><span class="muted">›</span></li>`).join('')}</ul></div>`);
+}
+
+// ---------- notices ----------
+async function noticesPage() {
+  setTop('Notice board', { back: backTo() });
+  const list = await api('/api/notices'); const M = isManager();
+  view(`${list.map((n) => `<div class="card" ${n.pinned ? 'style="border-color:var(--brand)"' : ''}><h2>${n.pinned ? '📌 ' : ''}${esc(n.title)} ${!n.read_by_me && !M ? '<span class="pill due">new</span>' : ''}</h2>
+      ${n.body ? `<div style="white-space:pre-wrap;font-size:15px">${esc(n.body)}</div>` : ''}${n.photo ? `<img class="photo" src="/uploads/${esc(n.photo)}" alt="">` : ''}
+      <div class="hint" style="margin-top:8px">${esc(n.created_by)} · ${niceDate(n.created_at.slice(0, 10))} ${n.created_at.slice(11)}</div>
+      ${M ? `<div class="actions"><button class="btn small" data-reads="${n.id}">Read by ${n.reads} of ${n.audience}</button><button class="btn small" data-pin="${n.id}" data-p="${n.pinned ? 0 : 1}">${n.pinned ? 'Unpin' : '📌 Pin'}</button><button class="btn small danger" data-del="${n.id}">Delete</button></div>` : ''}</div>`).join('') || '<div class="empty">No notices yet</div>'}
+    ${M ? '<button class="btn primary fab" id="addn">+ Notice</button>' : ''}`);
+  const unread = list.filter((n) => !n.read_by_me).map((n) => n.id); if (unread.length) api('/api/notices/read', { body: { ids: unread } }).catch(() => {});
+  $('#addn') && ($('#addn').onclick = () => formModal({ title: 'New notice', submit: 'Post to all tenants', fields: [{ name: 'title', label: 'Title', req: true, ph: 'e.g. Water supply off on Sunday' }, { name: 'body', label: 'Details', type: 'textarea' }, { name: 'photo', label: 'Photo (optional)', type: 'file' }, { name: 'pinned', label: 'Pin to top', type: 'checkbox' }],
+    onSubmit: async (d) => { await api('/api/notices', { body: d }); closeModal(); toast('Posted — tenants are notified'); route(); } }));
+  $$('[data-reads]').forEach((b) => (b.onclick = async () => { const r = await api(`/api/notices/${b.dataset.reads}/reads`); openModal(`<h3>Read by</h3><ul class="list">${r.map((x) => `<li><div class="main">${esc(x.name)}</div><span class="muted">${esc(x.read_at)}</span></li>`).join('') || '<li class="muted">Nobody yet</li>'}</ul><div class="actions"><button class="btn primary block" onclick="closeModal()">OK</button></div>`); }));
+  $$('[data-pin]').forEach((b) => (b.onclick = async () => { await api('/api/notices/' + b.dataset.pin, { method: 'PUT', body: { pinned: b.dataset.p === '1' } }); route(); }));
+  $$('[data-del]').forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this notice?', 'Delete')) { await api('/api/notices/' + b.dataset.del, { method: 'DELETE' }); route(); } }));
+}
+
+// ---------- polls ----------
+async function pollsPage() {
+  setTop('Polls', { back: backTo() });
+  const list = await api('/api/polls'); const M = isManager(); const canVote = STATE.user.role === 'tenant' || M;
+  view(`${list.map((p) => {
+    const total = p.options.reduce((a, o) => a + (o.votes || 0), 0); const voted = p.mine.length > 0;
+    return `<div class="card" data-poll="${p.id}"><h2>${esc(p.question)} ${p.closed ? pill('closed') : ''}</h2>
+      <div class="hint" style="margin:-6px 0 10px">${p.multi ? 'Choose one or more' : 'Choose one'}${p.closes_at ? ` · closes ${esc(p.closes_at)}` : ''}${p.anonymous ? ' · anonymous' : ''} · ${p.voters} voted</div>
+      ${p.options.map((o, i) => {
+        const pct = o.votes != null && total ? Math.round((o.votes / total) * 100) : 0;
+        return `<label class="check" style="display:block;border:1px solid ${p.mine.includes(i) ? 'var(--brand)' : 'var(--line)'};border-radius:10px;padding:10px;margin-bottom:6px;cursor:pointer">
+          <span style="display:flex;align-items:center;gap:8px">${!p.closed && canVote ? `<input type="${p.multi ? 'checkbox' : 'radio'}" name="o${p.id}" value="${i}" ${p.mine.includes(i) ? 'checked' : ''}>` : ''}<span style="flex:1">${esc(o.text)}</span>${o.votes != null ? `<b>${o.votes}</b> <span class="muted">${pct}%</span>` : ''}</span>
+          ${o.votes != null ? `<div class="bar"><i style="width:${pct}%"></i></div>` : ''}${o.names?.length ? `<div class="hint">${o.names.map(esc).join(', ')}</div>` : ''}</label>`;
+      }).join('')}
+      <div class="actions">${!p.closed && canVote ? `<button class="btn small primary" data-vote="${p.id}">${voted ? 'Change vote' : 'Vote'}</button>` : ''}${M && !p.closed ? `<button class="btn small" data-close="${p.id}">Close poll</button>` : ''}${M ? `<button class="btn small danger" data-pdel="${p.id}">Delete</button>` : ''}</div></div>`;
+  }).join('') || '<div class="empty">No polls yet</div>'}${M ? '<button class="btn primary fab" id="addp">+ Poll</button>' : ''}`);
+  $$('[data-vote]').forEach((b) => (b.onclick = async () => {
+    const id = b.dataset.vote; const picks = $$(`[name=o${id}]:checked`).map((x) => Number(x.value));
+    if (!picks.length) return toast('Choose an option', true);
+    try { await api(`/api/polls/${id}/vote`, { body: { options: picks } }); toast('Vote saved'); route(); } catch (e) { fail(e); }
+  }));
+  $$('[data-close]').forEach((b) => (b.onclick = async () => { await api(`/api/polls/${b.dataset.close}/close`, { method: 'POST' }); route(); }));
+  $$('[data-pdel]').forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this poll and its votes?', 'Delete')) { await api('/api/polls/' + b.dataset.pdel, { method: 'DELETE' }); route(); } }));
+  $('#addp') && ($('#addp').onclick = () => formModal({ title: 'New poll', submit: 'Start poll', fields: [{ name: 'question', label: 'Question', req: true, ph: 'e.g. Which colour for the building?' },
+    { name: 'options', label: 'Options — one per line', type: 'textarea', ph: 'Cream\nWhite\nLight blue' }, { name: 'multi', label: 'People can choose more than one', type: 'checkbox' },
+    { name: 'anonymous', label: 'Anonymous (don\'t show who voted what)', type: 'checkbox' }, { name: 'closes_at', label: 'Closes on (optional)', type: 'datetime-local' }],
+    onSubmit: async (d) => { await api('/api/polls', { body: d }); closeModal(); toast('Poll started — tenants are notified'); route(); } }));
+}
+
+// ---------- community board ----------
+const POSTK = { general: ['💬', 'Chat'], lost: ['🔎', 'Lost'], found: ['📦', 'Found'], sale: ['🏷️', 'For sale / free'], recommend: ['👍', 'Recommendation'] };
+let BOARD_KIND = '';
+async function boardPage() {
+  setTop('Community board', { back: backTo() });
+  const list = await api('/api/posts' + (BOARD_KIND ? '?kind=' + BOARD_KIND : ''));
+  view(`<div class="seg"><button data-bk="" class="${!BOARD_KIND ? 'on' : ''}">All</button>${Object.entries(POSTK).map(([k, [ic, l]]) => `<button data-bk="${k}" class="${BOARD_KIND === k ? 'on' : ''}">${ic} ${l.split(' ')[0]}</button>`).join('')}</div>
+    ${list.map((p) => `<div class="card tap" style="cursor:pointer;${p.status === 'closed' ? 'opacity:.6' : ''}" onclick="go('post/${p.id}')"><div class="hint">${POSTK[p.kind][0]} ${POSTK[p.kind][1]}${p.status === 'closed' ? ' · ' + (p.kind === 'lost' || p.kind === 'found' ? 'returned ✓' : p.kind === 'sale' ? 'sold ✓' : 'closed') : ''}</div>
+      <div style="white-space:pre-wrap;margin:4px 0;font-size:15px">${esc(p.text.slice(0, 300))}${p.text.length > 300 ? '…' : ''}</div>${p.photo ? `<img class="photo" src="/uploads/${esc(p.photo)}" alt="" style="max-height:220px;object-fit:cover;width:100%">` : ''}
+      <div class="hint" style="margin-top:6px">${esc(p.author)}${p.unit_label ? ' · ' + esc(p.unit_label) : ''} · ${niceDate(p.created_at.slice(0, 10))} · 💬 ${p.comments}</div></div>`).join('') || '<div class="empty">Nothing here yet. Lost something? Selling a cooler? Need a good electrician? Post it.</div>'}
+    <button class="btn primary fab" id="addpost">+ Post</button>`);
+  $$('[data-bk]').forEach((b) => (b.onclick = () => { BOARD_KIND = b.dataset.bk; route(); }));
+  $('#addpost').onclick = () => formModal({ title: 'New post', submit: 'Post', values: { kind: BOARD_KIND || 'general' }, fields: [{ name: 'kind', label: 'Type', type: 'select', options: Object.entries(POSTK).map(([k, [ic, l]]) => [k, `${ic} ${l}`]) },
+    { name: 'text', label: 'Write', type: 'textarea', req: true, ph: 'e.g. Lost a black wallet near the stairs this morning' }, { name: 'photo', label: 'Photo (optional)', type: 'file' }],
+    onSubmit: async (d) => { await api('/api/posts', { body: d }); closeModal(); route(); } });
+}
+async function postPage(id) {
+  const p = await api('/api/posts/' + id);
+  setTop(POSTK[p.kind][1], { back: 'board' });
+  view(`<div class="card"><div class="hint">${esc(p.author)}${p.unit_label ? ' · ' + esc(p.unit_label) : ''} · ${niceDate(p.created_at.slice(0, 10))} ${p.created_at.slice(11)} ${p.status === 'closed' ? pill('closed') : ''}</div>
+      <div style="white-space:pre-wrap;margin:8px 0;font-size:16px">${esc(p.text)}</div>${p.photo ? `<a href="/uploads/${esc(p.photo)}" target="_blank"><img class="photo" src="/uploads/${esc(p.photo)}" alt=""></a>` : ''}
+      ${p.can_delete ? `<div class="actions">${p.status !== 'closed' ? `<button class="btn small" id="pclose">${p.kind === 'lost' || p.kind === 'found' ? 'Returned ✓' : p.kind === 'sale' ? 'Sold ✓' : 'Close'}</button>` : ''}<button class="btn small danger" id="pdel">Delete</button></div>` : ''}</div>
+    <div class="card"><h2>Replies</h2><div class="thread">${p.comments.map((c) => `<div class="msg"><div class="who">${esc(c.author)} · ${esc(c.created_at.slice(11))} ${niceDate(c.created_at.slice(0, 10))}</div>${esc(c.text)}</div>`).join('') || '<div class="muted">No replies yet</div>'}</div>
+      <form id="cf" class="row" style="margin-top:8px"><input name="text" placeholder="Write a reply…" style="flex:1"><button class="btn primary">Send</button></form></div>`);
+  $('#cf').onsubmit = async (e) => { e.preventDefault(); try { await api(`/api/posts/${p.id}/comments`, { body: readForm(e.target) }); route(); } catch (err) { fail(err); } };
+  $('#pclose') && ($('#pclose').onclick = async () => { await api(`/api/posts/${p.id}/close`, { method: 'POST' }); route(); });
+  $('#pdel') && ($('#pdel').onclick = async () => { if (await confirmBox('Delete this post?', 'Delete')) { await api('/api/posts/' + p.id, { method: 'DELETE' }); go('board'); } });
+}
+
+// ---------- SOS ----------
+async function raiseSos() {
+  const kinds = [['Medical', '🚑'], ['Fire', '🔥'], ['Theft / intruder', '🚓'], ['Lift stuck', '🛗'], ['Other emergency', '🚨']];
+  const s = openModal(`<h3 class="red">🚨 Send SOS?</h3><p>The guard, the owner and all staff get an alarm with your name, flat and phone number.</p>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">${kinds.map(([k, ic]) => `<button class="btn" data-sk="${esc(k)}" style="min-height:64px;flex-direction:column;border-color:var(--red)"><span style="font-size:22px">${ic}</span>${esc(k)}</button>`).join('')}</div>
+    <input id="sosnote" placeholder="Note (optional) e.g. 2nd floor, back side" style="margin-top:10px"><p class="hint">In danger to life, also call <a href="tel:112">112</a>.</p>
+    <div class="actions"><button class="btn block" onclick="closeModal()">Cancel</button></div>`);
+  $$('[data-sk]', s).forEach((b) => (b.onclick = async () => {
+    try { const r = await api('/api/sos', { body: { kind: b.dataset.sk, note: $('#sosnote').value } }); closeModal(); toast(r.again ? 'SOS already sent — help is being alerted' : 'SOS sent — guard and owner are alerted'); go('sos'); } catch (e) { fail(e); }
+  }));
+}
+async function sosPage() {
+  const responder = STATE.user.role !== 'tenant';
+  setTop('SOS', { back: backTo() });
+  const list = await api('/api/sos' + (responder ? '?all=1' : ''));
+  view(`<button class="btn block" id="raise" style="background:#c62828;color:#fff;border:0;min-height:64px;font-size:20px;margin-bottom:14px">🚨 Send SOS</button>
+    <div class="card" style="padding:4px 14px"><ul class="list">${list.map((x) => `<li><div class="main"><div class="t">${esc(x.kind)} · ${esc(x.name)} ${pill(x.status === 'open' ? 'urgent' : x.status === 'acked' ? 'in_progress' : 'resolved')}</div>
+      <div class="s">${esc(x.unit_label)} · ${esc(x.created_at)}${x.note ? ' · ' + esc(x.note) : ''}${x.acked_by ? ` · taken by ${esc(x.acked_by)} ${esc((x.acked_at || '').slice(11))}` : ''}${x.resolved_by ? ` · resolved by ${esc(x.resolved_by)}` : ''}</div></div>
+      ${x.status !== 'resolved' ? `<div style="display:flex;flex-direction:column;gap:4px">${responder && x.phone ? `<a class="btn small" href="tel:+91${esc(x.phone)}">Call</a>` : ''}${responder && x.status === 'open' ? `<button class="btn small primary" data-ack="${x.id}">I'm going</button>` : ''}<button class="btn small" data-res="${x.id}">Resolved</button></div>` : ''}</li>`).join('') || '<li class="empty">No SOS alerts</li>'}</ul></div>`);
+  $('#raise').onclick = raiseSos;
+  $$('[data-ack]').forEach((b) => (b.onclick = async () => { await api(`/api/sos/${b.dataset.ack}/ack`, { method: 'POST' }).catch(fail); route(); }));
+  $$('[data-res]').forEach((b) => (b.onclick = async () => { if (await confirmBox('Mark this SOS as resolved?', 'Resolved')) { await api(`/api/sos/${b.dataset.res}/resolve`, { method: 'POST' }).catch(fail); route(); } }));
+}
+// Owner & staff: loud full-screen alarm while an SOS is open and not yet taken
+let SOSW = null; const SOS_SEEN = new Set(); let SOS_AUDIO = null;
+function alarm(on) {
+  if (!on) { if (SOS_AUDIO) { clearInterval(SOS_AUDIO.t); SOS_AUDIO.ctx.close().catch(() => {}); SOS_AUDIO = null; } return; }
+  if (SOS_AUDIO) return;
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const beep = () => { const o = ctx.createOscillator(); const g = ctx.createGain(); o.type = 'square'; o.frequency.value = 880; g.gain.value = 0.25; o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.35); navigator.vibrate?.([400, 200, 400]); };
+    beep(); SOS_AUDIO = { ctx, t: setInterval(beep, 900) };
+  } catch { /* no audio */ }
+}
+function startSosWatch() {
+  if (SOSW) return;
+  const check = async () => {
+    if (!STATE.user || STATE.user.role === 'tenant') { clearInterval(SOSW); SOSW = null; alarm(false); return; }
+    const list = await api('/api/sos').catch(() => null); if (!list) return;
+    const fresh = list.filter((x) => x.status === 'open' && !SOS_SEEN.has(x.id) && x.user_id !== STATE.user.id);
+    if (!fresh.length) return;
+    const x = fresh[0]; SOS_SEEN.add(x.id); alarm(true);
+    const s = openModal(`<div style="background:#c62828;color:#fff;margin:-18px -16px 0;padding:22px 16px;border-radius:18px 18px 0 0;text-align:center"><div style="font-size:44px">🚨</div><div style="font-size:24px;font-weight:800">SOS — ${esc(x.kind)}</div>
+      <div style="font-size:18px;margin-top:6px">${esc(x.name)} · ${esc(x.unit_label)}</div>${x.note ? `<div style="margin-top:4px">${esc(x.note)}</div>` : ''}<div style="opacity:.85;margin-top:4px">${esc(x.created_at.slice(11))}</div></div>
+      <div class="actions" style="margin-top:14px">${x.phone ? `<a class="btn" href="tel:+91${esc(x.phone)}" style="flex:1">📞 Call</a>` : ''}<button class="btn primary" id="sack" style="flex:1">I'm going</button></div>
+      <button class="btn block" id="sclose" style="margin-top:8px">Silence</button>`);
+    $('#sack', s).onclick = async () => { alarm(false); await api(`/api/sos/${x.id}/ack`, { method: 'POST' }).catch(() => {}); closeModal(); go('sos'); };
+    $('#sclose', s).onclick = () => { alarm(false); closeModal(); };
+  };
+  SOSW = setInterval(check, 10000); check();
+}
+
+// ---------- daily help ----------
+const HELP_KINDS = ['Maid', 'Cook', 'Driver', 'Nanny', 'Milkman', 'Newspaper', 'Car cleaner', 'Tutor', 'Gardener', 'Other'];
+const HICON = { Maid: '🧹', Cook: '🍳', Driver: '🚗', Nanny: '👶', Milkman: '🥛', Newspaper: '📰', 'Car cleaner': '🧽', Tutor: '📚', Gardener: '🌱', Other: '👤' };
+function helperCard(h) {
+  const s = openModal(`<h3>${HICON[h.kind] || '👤'} Daily help</h3><div class="pf-head"><div class="pf-photo" style="width:72px;height:72px;font-size:24px">${h.photo ? `<img src="/uploads/${esc(h.photo)}" alt="">` : esc(initials(h.name))}</div>
+    <div><div style="font-size:19px;font-weight:700">${esc(h.name)}</div><div class="muted">${esc(h.kind)} · works in ${h.unit_labels.map(esc).join(', ') || '—'}</div>${h.inside ? `<div class="green">Inside since ${esc(h.in_since.slice(11))}</div>` : ''}</div></div>
+    <div class="actions" style="margin-top:14px"><button class="btn block" onclick="closeModal()" style="flex:1">Close</button><button class="btn primary" id="hio" style="flex:2">${h.inside ? 'Mark OUT' : 'Let IN'}</button></div>`);
+  $('#hio', s).onclick = async () => { try { await api(`/api/helpers/${h.id}/${h.inside ? 'out' : 'in'}`, { method: 'POST' }); closeModal(); toast(`${h.name} ${h.inside ? 'out' : 'in'}`); route(); } catch (e) { fail(e); } };
+}
+async function helpersPage() {
+  const gateSide = STATE.user.role !== 'tenant';
+  setTop(gateSide ? 'Daily help' : 'My daily help', { back: gateSide ? (isOwner() ? 'more' : 'gate') : 'community' });
+  const list = await api('/api/helpers');
+  view(`${gateSide ? '<input id="hq" type="search" placeholder="Search name, work or flat" style="margin-bottom:12px">' : '<p class="hint" style="margin-top:0">Add your maid, cook, driver or milkman. They get a permanent 6-digit code to show at the gate, and you get notified when they come in. Same person working in other flats? Just add them with the same mobile number.</p>'}
+    <div class="card" style="padding:4px 14px"><ul class="list" id="hl">${list.map((h) => `<li data-s="${esc((h.name + ' ' + h.kind + ' ' + h.unit_labels.join(' ')).toLowerCase())}"><div class="avatar-wrap"><div class="avatar">${h.photo ? `<img src="/uploads/${esc(h.photo)}" alt="">` : HICON[h.kind] || '👤'}</div></div>
+      <div class="main tap" data-att="${h.id}"><div class="t">${esc(h.name)} ${h.inside ? '<span class="pill paid">inside</span>' : ''}</div><div class="s">${esc(h.kind)}${gateSide ? ' · ' + (h.unit_labels.map(esc).join(', ') || 'no flat') : ''} · code <b>${esc(h.code)}</b>${h.today.length ? ` · today ${h.today.map((x) => `${x.in_at.slice(11)}–${x.out_at ? x.out_at.slice(11) : '…'}`).join(', ')}` : ''}</div></div>
+      ${gateSide ? `<button class="btn small ${h.inside ? '' : 'primary'}" data-io="${h.id}" data-dir="${h.inside ? 'out' : 'in'}">${h.inside ? 'Out' : 'In'}</button>` : `<button class="btn small" data-hsh="${h.id}">Share code</button>`}</li>`).join('') || '<li class="empty">No daily help added</li>'}</ul></div>
+    <button class="btn primary fab" id="addh">+ Add</button>`);
+  $('#hq') && ($('#hq').oninput = (e) => { const q = e.target.value.toLowerCase(); $$('#hl li[data-s]').forEach((li) => (li.hidden = !li.dataset.s.includes(q))); });
+  $$('[data-io]').forEach((b) => (b.onclick = async () => { try { await api(`/api/helpers/${b.dataset.io}/${b.dataset.dir}`, { method: 'POST' }); route(); } catch (e) { fail(e); } }));
+  $$('[data-hsh]').forEach((b) => (b.onclick = () => { const h = list.find((x) => String(x.id) === b.dataset.hsh); shareHelperCode(h); }));
+  $$('[data-att]').forEach((el) => (el.onclick = () => helperAttendance(list.find((x) => String(x.id) === el.dataset.att), gateSide)));
+  $('#addh').onclick = async () => {
+    const units = gateSide ? await gateUnits() : null;
+    formModal({ title: 'Add daily help', submit: 'Add', values: { kind: 'Maid' }, fields: [{ name: 'name', label: 'Name', req: true }, { name: 'phone', label: 'Mobile', type: 'tel', hint: 'Same mobile = same person across flats' },
+      { name: 'kind', label: 'Work', type: 'select', options: HELP_KINDS.map((k) => [k, `${HICON[k]} ${k}`]) }, { name: 'photo', label: 'Photo', type: 'file', capture: true },
+      ...(units ? [{ legend: 'Works in', fields: units.map((u) => ({ name: 'u' + u.id, label: `${u.pname} – ${u.name}${u.tenant ? ' · ' + u.tenant : ''}`, type: 'checkbox' })) }] : [])],
+      onSubmit: async (d) => {
+        if (units) d.unit_ids = units.filter((u) => d['u' + u.id]).map((u) => u.id);
+        const h = await api('/api/helpers', { body: d }); closeModal();
+        const s2 = openModal(`<h3>${esc(h.name)} added</h3><p>Their gate code:</p><p style="font-size:40px;font-weight:800;letter-spacing:8px;text-align:center;margin:4px 0">${esc(h.code)}</p><p class="hint" style="text-align:center">Works for every flat they serve. Same code every day.</p>
+          <div class="actions">${h.phone ? '<button class="btn wa" id="hs">Send on WhatsApp</button>' : ''}<button class="btn primary" style="flex:1" id="hok">Done</button></div>`);
+        $('#hs', s2) && ($('#hs', s2).onclick = () => shareHelperCode(h)); $('#hok', s2).onclick = () => { closeModal(); route(); };
+      } });
+  };
+}
+function shareHelperCode(h) {
+  const text = `Namaste ${h.name}, your gate entry code for ${STATE.business} is *${h.code}*. Show it to the guard every time you come.`;
+  if (h.phone) window.open(`https://wa.me/91${h.phone}?text=${encodeURIComponent(text)}`, '_blank'); else share(text);
+}
+async function helperAttendance(h, gateSide, month) {
+  month = month || thisMonth();
+  const r = await api(`/api/helpers/${h.id}/attendance?month=${month}`);
+  const [y, m] = month.split('-').map(Number); const dim = new Date(y, m, 0).getDate(); const first = (new Date(y, m - 1, 1).getDay() + 6) % 7;
+  const cells = [...Array(first).fill('<div></div>'), ...Array.from({ length: dim }, (_, i) => { const d = `${month}-${pad(i + 1)}`; const x = r.days[d];
+    return `<div title="${x ? x.map((v) => `${v.in}–${v.out || '…'}`).join(', ') : ''}" style="aspect-ratio:1;border-radius:8px;display:grid;place-items:center;font-size:13px;${x ? 'background:var(--green);color:#fff;font-weight:700' : d < todayStr() ? 'background:var(--red-2);color:var(--red)' : 'background:var(--bg)'}">${i + 1}</div>`; })];
+  const s = openModal(`<h3>${esc(h.name)} · ${monthName(month)}</h3><div class="row" style="margin-bottom:8px"><button class="btn small" id="pm">‹</button><div style="flex:1;text-align:center"><b>${r.present}</b> days present</div><button class="btn small" id="nm">›</button></div>
+    <div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;font-size:11px;text-align:center;color:var(--muted)">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((x) => `<div>${x}</div>`).join('')}${cells.join('')}</div>
+    <ul class="list" style="margin-top:10px">${Object.entries(r.days).reverse().slice(0, 10).map(([d, v]) => `<li><div class="main">${niceDate(d)}</div><span class="muted">${v.map((x) => `${x.in}–${x.out || '…'}`).join(', ')}</span></li>`).join('')}</ul>
+    <div class="actions">${gateSide && isOwner() ? '<button class="btn small danger" id="hdel">Remove</button>' : !gateSide ? '<button class="btn small danger" id="hrm">Remove from my flat</button>' : ''}<button class="btn small" id="hnc">New code</button><button class="btn primary" style="flex:1" onclick="closeModal()">Close</button></div>`);
+  const shift = (n) => { const d = new Date(y, m - 1 + n, 1); helperAttendance(h, gateSide, `${d.getFullYear()}-${pad(d.getMonth() + 1)}`); };
+  $('#pm', s).onclick = () => shift(-1); $('#nm', s).onclick = () => shift(1);
+  $('#hnc', s).onclick = async () => { if (await confirmBox(`Give ${h.name} a new code? The old one stops working.`, 'New code')) { const r2 = await api(`/api/helpers/${h.id}/newcode`, { method: 'POST' }); toast('New code: ' + r2.code); route(); } };
+  $('#hrm', s) && ($('#hrm', s).onclick = async () => { closeModal(); if (await confirmBox(`Stop ${h.name} from coming to your flat?`, 'Remove')) { await api(`/api/helpers/${h.id}?unit=mine`, { method: 'DELETE' }); route(); } });
+  $('#hdel', s) && ($('#hdel', s).onclick = async () => { closeModal(); if (await confirmBox(`Remove ${h.name} completely? Their code stops working.`, 'Remove')) { await api(`/api/helpers/${h.id}`, { method: 'DELETE' }); route(); } });
+}
+
+// ---------- parking ----------
+async function vehicleSearch() {
+  const s = openModal(`<h3>🚗 Find a vehicle</h3><input id="vq" placeholder="Type part of the number, e.g. 1234" autocomplete="off" style="font-size:20px;letter-spacing:2px"><ul class="list" id="vr" style="margin-top:8px"></ul><div class="actions"><button class="btn block" onclick="closeModal()">Close</button></div>`);
+  let t; $('#vq', s).focus();
+  $('#vq', s).oninput = (e) => { clearTimeout(t); t = setTimeout(async () => { const r = await api('/api/vehicles/search?q=' + encodeURIComponent(e.target.value)).catch(() => []);
+    $('#vr', s).innerHTML = r.map((x) => `<li><div class="main"><div class="t">${esc(x.vehicle_no)} · ${esc(x.who)}</div><div class="s">${esc(x.where)} · ${esc(x.type)}</div></div>${x.phone ? `<a class="btn small" href="tel:+91${esc(x.phone)}">Call</a>` : ''}</li>`).join('') || (e.target.value.length >= 3 ? '<li class="muted">Not found — not a resident vehicle</li>' : ''); }, 250); };
+}
+async function parkingPage() {
+  const tenant = STATE.user.role === 'tenant';
+  setTop(tenant ? 'My parking' : 'Parking', { back: tenant ? 'community' : 'more', actions: tenant ? '' : '<button id="vs">Find vehicle</button>' });
+  const list = await api('/api/parking');
+  view(`<div class="card" style="padding:4px 14px"><ul class="list">${list.map((x) => `<li><div class="avatar">${x.kind === 'Bike' ? '🏍️' : '🚗'}</div><div class="main"><div class="t">${esc(x.name)}${x.pname ? ' · ' + esc(x.pname) : ''}</div>
+      <div class="s">${x.vehicle_no ? `<b>${esc(x.vehicle_no)}</b> · ` : ''}${tenant ? '' : (x.unit_label ? esc(x.unit_label) + (x.tenant ? ' · ' + esc(x.tenant.name) : '') : '<span class="green">free</span>')}${x.notes ? ' · ' + esc(x.notes) : ''}</div></div>
+      ${isOwner() || tenant ? `<button class="btn small" data-ps="${x.id}">Edit</button>` : ''}</li>`).join('') || `<li class="empty">${tenant ? 'No parking slot given to your flat' : 'No parking slots yet'}</li>`}</ul></div>
+    ${isOwner() ? '<button class="btn primary fab" id="addps">+ Slot</button>' : ''}`);
+  $('#vs') && ($('#vs').onclick = vehicleSearch);
+  const form = async (x) => {
+    if (tenant) return formModal({ title: `Vehicle in ${x.name}`, values: x, fields: [{ name: 'vehicle_no', label: 'Vehicle number', ph: 'RJ14 AB 1234' }], onSubmit: async (d) => { await api('/api/parking/' + x.id, { method: 'PUT', body: d }); closeModal(); route(); } });
+    const [props, units] = await Promise.all([api('/api/properties'), gateUnits()]);
+    const s = formModal({ title: x ? `Edit ${x.name}` : 'Add parking slot', values: x || { kind: 'Car' }, fields: [{ name: 'name', label: 'Slot name / number', req: true, ph: 'e.g. P-1, Basement 4' },
+      { name: 'kind', label: 'For', type: 'select', options: [['Car', '🚗 Car'], ['Bike', '🏍️ Bike'], ['Other', 'Other']] }, { name: 'property_id', label: 'Building', type: 'select', options: [['', '—'], ...props.map((p) => [p.id, p.name])] },
+      { name: 'unit_id', label: 'Given to flat', type: 'select', options: [['', '— Free —'], ...units.map((u) => [u.id, `${u.pname} – ${u.name}${u.tenant ? ' · ' + u.tenant : ''}`])] }, { name: 'vehicle_no', label: 'Vehicle number' }, { name: 'notes', label: 'Notes' }],
+      extra: x ? '<button type="button" class="btn small danger" id="psdel">Delete slot</button>' : '',
+      onSubmit: async (d) => { await api('/api/parking' + (x ? '/' + x.id : ''), { method: x ? 'PUT' : 'POST', body: d }); closeModal(); route(); } });
+    $('#psdel', s) && ($('#psdel', s).onclick = async () => { closeModal(); if (await confirmBox('Delete this slot?', 'Delete')) { await api('/api/parking/' + x.id, { method: 'DELETE' }); route(); } });
+  };
+  $$('[data-ps]').forEach((b) => (b.onclick = () => form(list.find((x) => String(x.id) === b.dataset.ps))));
+  $('#addps') && ($('#addps').onclick = () => form(null));
+}
+
+// ---------- hall & amenity booking ----------
+let BK_TAB = 'book';
+async function bookingsPage() {
+  const M = isManager();
+  setTop('Hall & amenity booking', { back: backTo() });
+  const [amen, mine] = await Promise.all([api('/api/amenities' + (isOwner() ? '?all=1' : '')), api('/api/bookings' + (M ? '' : ''))]);
+  if (M && BK_TAB === 'book') BK_TAB = 'requests';
+  const priceTxt = (a) => (a.charge ? `${rs(a.charge)} ${a.charge_per === 'hour' ? 'per hour' : 'per booking'}` : 'Free');
+  const bkRow = (b) => `<li><div class="main"><div class="t" style="white-space:normal">${esc(b.amenity)} · ${niceDate(b.date)} ${esc(b.start)}–${esc(b.end)} ${pill(b.status === 'approved' ? 'confirmed' : b.status)}</div>
+    <div class="s">${M ? esc(b.booked_by) + (b.unit_label ? ' · ' + esc(b.unit_label) : '') + ' · ' : ''}${b.people ? b.people + ' people · ' : ''}${esc(b.purpose || '')}${b.charge ? ` · ${rs(b.charge)}` : ''}${b.note ? ' · ' + esc(b.note) : ''}</div></div>
+    <div style="display:flex;flex-direction:column;gap:4px">${M && b.status === 'pending' ? `<button class="btn small primary" data-bap="${b.id}">Approve</button><button class="btn small" data-brj="${b.id}">Reject</button>` : ''}${['pending', 'approved'].includes(b.status) && b.date >= todayStr() ? `<button class="btn small" data-bcx="${b.id}">Cancel</button>` : ''}</div></li>`;
+  let body = '';
+  if (M) {
+    const sets = { requests: mine.filter((b) => b.status === 'pending'), upcoming: mine.filter((b) => b.status === 'approved' && b.date >= todayStr()).reverse(), all: mine };
+    body = `<div class="seg">${[['requests', `Requests (${sets.requests.length})`], ['upcoming', 'Upcoming'], ['all', 'All'], ['manage', 'Amenities']].map(([k, l]) => `<button data-bt="${k}" class="${BK_TAB === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+    if (BK_TAB === 'manage') body += `<div class="card" style="padding:4px 14px"><ul class="list">${amen.map((a) => `<li><div class="main"><div class="t">${esc(a.name)} ${a.active ? '' : pill('off')}</div><div class="s">${esc(a.open_from)}–${esc(a.open_to)} · ${priceTxt(a)}${a.needs_approval ? ' · needs approval' : ''}${a.max_hours ? ` · max ${a.max_hours}h` : ''}</div></div>${isOwner() ? `<button class="btn small" data-aed="${a.id}">Edit</button>` : ''}</li>`).join('') || '<li class="empty">Add your banquet hall, terrace, guest room, community hall…</li>'}</ul></div>${isOwner() ? '<button class="btn primary fab" id="adda">+ Amenity</button>' : ''}`;
+    else body += `<div class="card" style="padding:4px 14px"><ul class="list">${sets[BK_TAB].map(bkRow).join('') || '<li class="empty">Nothing here</li>'}</ul></div><button class="btn primary fab" id="bookfor">+ Book</button>`;
+  } else {
+    body = `${amen.map((a) => `<div class="card"><h2>${esc(a.name)} <button class="btn small primary" data-book="${a.id}">Book</button></h2>${a.description ? `<div style="font-size:14px">${esc(a.description)}</div>` : ''}
+        <div class="hint">${esc(a.open_from)}–${esc(a.open_to)} · ${priceTxt(a)}${a.max_hours ? ` · up to ${a.max_hours} hours` : ''}${a.needs_approval ? ' · owner approves' : ''}</div>${a.rules ? `<div class="hint" style="white-space:pre-wrap">Rules: ${esc(a.rules)}</div>` : ''}</div>`).join('') || '<div class="empty">Nothing to book yet</div>'}
+      <h3 style="font-size:15px;margin:16px 2px 8px">My bookings</h3><div class="card" style="padding:4px 14px"><ul class="list">${mine.map(bkRow).join('') || '<li class="empty">No bookings</li>'}</ul></div>`;
+  }
+  view(body);
+  $$('[data-bt]').forEach((b) => (b.onclick = () => { BK_TAB = b.dataset.bt; route(); }));
+  const act = (sel, a, note) => $$(sel).forEach((b) => (b.onclick = async () => {
+    let n = '';
+    if (note) { n = prompt(note) ?? null; if (n === null) return; }
+    else if (a === 'cancel' && !(await confirmBox('Cancel this booking?', 'Cancel booking'))) return;
+    try { await api(`/api/bookings/${b.dataset[Object.keys(b.dataset)[0]]}/${a}`, { body: { note: n } }); route(); } catch (e) { fail(e); }
+  }));
+  act('[data-bap]', 'approve'); act('[data-brj]', 'reject', 'Reason (the tenant will see this)'); act('[data-bcx]', 'cancel');
+  $$('[data-book]').forEach((b) => (b.onclick = () => bookForm(amen.find((a) => String(a.id) === b.dataset.book))));
+  $('#bookfor') && ($('#bookfor').onclick = async () => { const ts = await api('/api/tenants'); const a = amen.filter((x) => x.active); if (!a.length) return toast('Add an amenity first', true); bookForm(a[0], ts, a); });
+  $$('[data-aed]').forEach((b) => (b.onclick = () => amenityForm(amen.find((a) => String(a.id) === b.dataset.aed))));
+  $('#adda') && ($('#adda').onclick = () => amenityForm(null));
+}
+function bookForm(a, tenants, amenList) {
+  const s = formModal({ title: `Book ${a.name}`, submit: 'Book', values: { amenity_id: a.id, date: todayStr(), start: a.open_from > '10:00' ? a.open_from : '10:00', end: '12:00' },
+    fields: [...(amenList ? [{ name: 'amenity_id', label: 'What', type: 'select', options: amenList.map((x) => [x.id, x.name]) }, { name: 'tenant_id', label: 'For', type: 'select', options: [['', '— Owner / building use —'], ...tenants.map((t) => [t.id, `${t.name} · ${t.unit_label}`])] }] : []),
+      { name: 'date', label: 'Date', type: 'date' }, { legend: 'Time', cols: true, fields: [{ name: 'start', label: 'From', type: 'time' }, { name: 'end', label: 'To', type: 'time' }] },
+      { name: 'people', label: 'Expected guests', type: 'number', step: 1 }, { name: 'purpose', label: 'Purpose', ph: 'e.g. Birthday party' }],
+    extra: `<div id="cal" class="hint"></div><p class="hint">Open ${esc(a.open_from)}–${esc(a.open_to)}.${a.charge ? ` Charge ${rs(a.charge)} ${a.charge_per === 'hour' ? 'per hour' : 'per booking'}, added to the rent account.` : ''}</p>`,
+    onSubmit: async (d) => { if (!amenList) d.amenity_id = a.id; const r = await api('/api/bookings', { body: d }); closeModal(); toast(r.status === 'pending' ? 'Request sent — owner will approve' : `Booked${r.charge ? ` · ${rs(r.charge)} added to account` : ''}`); route(); } });
+  const showCal = async () => {
+    const id = $('[name=amenity_id]', s)?.value || a.id; const date = $('[name=date]', s).value;
+    const c = await api(`/api/amenities/${id}/calendar?from=${date}`).catch(() => []);
+    $('#cal', s).innerHTML = c.length ? `<b>Already booked on this day:</b> ${c.map((x) => `${x.start}–${x.end} (${esc(x.who)}${x.status === 'pending' ? ', pending' : ''})`).join(' · ')}` : 'Free all day on this date ✓';
+  };
+  $('[name=date]', s).onchange = showCal; $('[name=amenity_id]', s) && ($('[name=amenity_id]', s).onchange = showCal); showCal();
+}
+function amenityForm(a) {
+  formModal({ title: a ? `Edit ${a.name}` : 'Add amenity', values: a || { open_from: '08:00', open_to: '22:00', charge_per: 'booking', needs_approval: true, active: true },
+    fields: [{ name: 'name', label: 'Name', req: true, ph: 'e.g. Banquet hall, Terrace, Guest room' }, { name: 'description', label: 'Description', type: 'textarea' },
+      { legend: 'Timing', cols: true, fields: [{ name: 'open_from', label: 'Open from', type: 'time' }, { name: 'open_to', label: 'Open till', type: 'time' }, { name: 'max_hours', label: 'Max hours per booking (0 = no limit)', type: 'number', full: true }] },
+      { legend: 'Charges', cols: true, fields: [{ name: 'charge', label: 'Charge ₹', type: 'number' }, { name: 'charge_per', label: 'Per', type: 'select', options: [['booking', 'Booking'], ['hour', 'Hour']] }] },
+      { name: 'rules', label: 'Rules', type: 'textarea', ph: 'e.g. No loud music after 10 pm. Clean up after use.' },
+      { name: 'needs_approval', label: 'I approve each booking', type: 'checkbox' }, { name: 'active', label: 'Open for booking', type: 'checkbox' }],
+    onSubmit: async (d) => { await api('/api/amenities' + (a ? '/' + a.id : ''), { method: a ? 'PUT' : 'POST', body: d }); closeModal(); toast('Saved'); route(); } });
+}
+
+// ---------- push notifications ----------
+async function pushPage() {
+  setTop('Push notifications', { back: 'more' });
+  const p = await api('/api/push');
+  view(`<div class="card"><h2>Status ${p.configured ? pill('connected') : '<span class="pill due">not connected</span>'}</h2>
+    <dl class="kv"><dt>Firebase project</dt><dd>${esc(p.project_id) || '—'}</dd><dt>Phones registered</dt><dd>${p.devices}</dd><dt>Your phones</dt><dd>${p.my_devices}</dd></dl>
+    <p class="hint">Sends alerts to phones with the Kiraya Android app, even when it's closed: someone at the gate, SOS, payments, new bills, repairs, notices, bookings.</p>
+    ${p.configured ? '<div class="actions"><button class="btn primary" id="ptest">Send me a test</button><button class="btn danger" id="pdel">Turn off</button></div>' : ''}</div>
+    <div class="card"><h2>${p.configured ? 'Replace key' : 'Set up (one time, free)'}</h2>
+    <ol style="padding-left:20px;line-height:1.7;margin:0 0 12px;font-size:14.5px">
+      <li>On a computer open <b>console.firebase.google.com</b> → <b>Create a project</b> named Kiraya (Google Analytics not needed).</li>
+      <li>Click the <b>Android</b> icon to add an app. Package name: <b>app.kiraya.rent</b>. Download <b>google-services.json</b>.</li>
+      <li>In GitHub (repo Kiraya → Settings → Secrets → Actions) add a secret <b>GOOGLE_SERVICES_JSON</b> and paste the whole file. Then run the Android app build again and install the new app.</li>
+      <li>In Firebase: <b>Project settings → Service accounts → Generate new private key</b>. Open the downloaded file, copy everything and paste it below.</li></ol>
+    <form id="pf"><textarea name="service_account" placeholder='{ "type": "service_account", "project_id": … }' style="min-height:120px;font-family:monospace;font-size:12px"></textarea><button class="btn primary block" style="margin-top:8px">Save key</button></form></div>`);
+  $('#pf').onsubmit = async (e) => { e.preventDefault(); try { const r = await api('/api/push', { method: 'PUT', body: readForm(e.target) }); toast('Connected to ' + r.project_id); route(); } catch (err) { fail(err); } };
+  $('#ptest') && ($('#ptest').onclick = async () => { try { await api('/api/push/test', { method: 'POST' }); toast('Sent — check your phone'); } catch (e) { fail(e); } });
+  $('#pdel') && ($('#pdel').onclick = async () => { if (await confirmBox('Turn off push notifications?', 'Turn off')) { await api('/api/push', { method: 'DELETE' }); route(); } });
+}
+/** In the Android app: hand the phone's push token to the server for the logged-in user. */
+let PUSH_TRIES = 0;
+function registerPush() {
+  const k = window.KirayaApp; if (!k || typeof k.pushToken !== 'function' || !STATE.user) return;
+  const token = k.pushToken();
+  const key = `${STATE.user.id}:${token}`;
+  if (!token) { if (PUSH_TRIES++ < 6) setTimeout(registerPush, 5000); return; }
+  let last = ''; try { last = localStorage.getItem('kiraya_push') || ''; } catch { /* ignore */ }
+  if (last === key) return;
+  api('/api/push/register', { body: { token } }).then(() => { try { localStorage.setItem('kiraya_push', key); } catch { /* ignore */ } }).catch(() => {});
+}
+
+
 // ---------- start ----------
 window.go = go;
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
+(() => { const p = new URLSearchParams(location.search).get('open'); if (p) { history.replaceState(null, '', '/#' + p); } })();
+window.kirayaOpen = (path) => go(path || '');
 boot().catch(fail);

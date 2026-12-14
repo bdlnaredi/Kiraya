@@ -29,6 +29,12 @@ jobs:
         run: |
           if [ -n "$KS" ]; then echo "$KS" | base64 -d > "$RUNNER_TEMP/kiraya.jks"; echo "KEYSTORE_FILE=$RUNNER_TEMP/kiraya.jks" >> "$GITHUB_ENV";
           else echo "::warning::KEYSTORE_BASE64 not set - APK is signed with a temporary key and updates will not install over it"; fi
+      - name: Firebase config for push notifications (optional)
+        env:
+          GS: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GS" ]; then printf '%s' "$GS" > android/app/google-services.json; echo "Push notifications: on";
+          else echo "::warning::GOOGLE_SERVICES_JSON not set - the app is built without push notifications"; fi
       - name: Build APK
         env:
           KIRAYA_URL: ${{ secrets.KIRAYA_URL }}

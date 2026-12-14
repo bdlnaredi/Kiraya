@@ -102,7 +102,35 @@ public class MainActivity extends Activity {
         });
         web.setLongClickable(true);
 
-        if (saved == null || web.restoreState(saved) == null) web.loadUrl(base + "/");
+        String open = getIntent() != null ? getIntent().getStringExtra("open") : null;
+        if (open != null && !open.isEmpty()) web.loadUrl(base + "/?open=" + Uri.encode(open));
+        else if (saved == null || web.restoreState(saved) == null) web.loadUrl(base + "/");
+
+        setupPush();
+    }
+
+    /** Push notifications: ask permission (Android 13+), get this phone's token. Quietly skipped if Firebase isn't set up. */
+    private void setupPush() {
+        PushService.createChannels(this);
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, 11);
+        }
+        try {
+            com.google.firebase.messaging.FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
+                if (task.isSuccessful() && task.getResult() != null) PushService.saveToken(this, task.getResult());
+            });
+        } catch (Exception ignored) { /* no google-services.json in this build */ }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        String open = intent.getStringExtra("open");
+        if (open != null && web != null) {
+            String js = "window.kirayaOpen && window.kirayaOpen(" + org.json.JSONObject.quote(open) + ")";
+            if (offline) web.loadUrl(base + "/?open=" + Uri.encode(open)); else web.evaluateJavascript(js, null);
+        }
     }
 
     private boolean isOurs(Uri u) {
@@ -204,8 +232,13 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Called from the offline page. */
+    /** Called from the web pages (offline page: retry; Kiraya pages: push token). */
     private class Bridge {
+        @JavascriptInterface
+        public String pushToken() {
+            return PushService.token(MainActivity.this);
+        }
+
         @JavascriptInterface
         public void retry() {
             runOnUiThread(() -> {
