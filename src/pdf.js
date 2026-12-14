@@ -34,13 +34,15 @@ function toBuffer(doc) {
 
 async function billPdf(bill, tenant, unitLabel, balance) {
   const s = getSettings();
+  const { usagePeriod } = require('./billing');
+  const mn = (p) => { const [y, m] = p.split('-'); return new Date(y, m - 1, 1).toLocaleString('en-IN', { month: 'short', year: 'numeric' }); };
   const d =new PDFDocument({ size: 'A4', margin: 50 });
-  header(d, s, `Rent Bill - ${bill.period}`);
+  header(d, s, `Rent Bill - ${mn(bill.period)}`);
   d.fontSize(11).font('Helvetica');
   row(d, 'Tenant', tenant.name); row(d, 'Phone', tenant.phone); row(d, 'Unit', unitLabel || '-');
   row(d, 'Due date', bill.due_date || '-'); d.moveDown(0.5);
-  row(d, 'Rent', money(bill.rent));
-  if (bill.elec_rate) row(d, `Electricity (${bill.elec_prev ?? 0} -> ${bill.elec_curr ?? '-'} = ${bill.elec_units} units x ${bill.elec_rate})`, money(bill.elec_amount));
+  row(d, `Rent for ${mn(bill.period)}`, money(bill.rent));
+  if (bill.elec_rate) row(d, `Electricity used in ${mn(usagePeriod(bill.period, s))} (${bill.elec_prev ?? 0} -> ${bill.elec_curr ?? '-'} = ${bill.elec_units} units x ${bill.elec_rate})`, money(bill.elec_amount));
   if (bill.water) row(d, 'Water', money(bill.water));
   if (bill.maintenance) row(d, 'Maintenance', money(bill.maintenance));
   if (bill.other) row(d, `Other${bill.other_note ? ' - ' + bill.other_note : ''}`, money(bill.other));

@@ -7,14 +7,17 @@ A self-hosted app to track and collect rent from tenants. The server runs in Doc
 **For the owner**
 - Buildings and units (rooms, flats, shops), showing which units are vacant
 - Tenants with rent, due day, a rent increase (e.g. 10% every 11 months), water and maintenance charges, security deposit, agreement dates and old dues
-- **Monthly bills made automatically** on the 1st. The first month is charged only for the days lived (pro-rata)
-- **Electricity sub-meter**: enter all meter readings for the month on one screen, and units × rate is added to each bill
+- **Rent in advance**: each month's bill is due *before* that month, e.g. December rent is due on 25 November. Kiraya makes the bill a few days before it falls due (7 by default). The due day can be set per tenant, and Settings can switch to "due in the month" instead. A tenant's first bill is never due before they move in, and the first month is charged only for the days lived (pro-rata)
+- **Electricity sub-meter**: enter all meter readings on one screen. Because rent is in advance, each bill charges the electricity used in the month before (e.g. the January bill has December's units)
 - **Late fees**: none, a fixed amount, a % of rent, or a charge per day late, with grace days and a maximum
 - **Record payments**: cash, UPI, bank, cheque, or adjusted from deposit, with PDF receipts
 - **UPI**: every bill PDF has a UPI QR code for the exact amount due
 - **Reminders**: one tap opens WhatsApp or SMS with the amount due, your UPI ID and the app link already filled in
 - **Payments to confirm**: when a tenant says they paid by UPI and enters the UTR number, you check your bank app and tap Confirm or Reject
 - **Repair requests**: tenants raise them with a photo, you reply, mark them “working on it” or fixed, and add the repair cost as an expense
+- **Staff & salaries**: guards, sweepers, a manager, a caretaker and others, each with a monthly salary and pay day. Pay salary, advance or bonus; every payment is also added to expenses. The home screen lists salaries still to pay
+- **Staff logins**: give any staff member their own login (mobile number and a 6-digit PIN), and tick what they may do: rent collection, tenants, repairs, salaries, expenses. Payments they collect show "collected by" with their name. Only the owner can change settings, see reports, delete entries or manage backups
+- **Google Drive backup**: an automatic backup every night or weekly, of all data plus repair photos, to a *Kiraya Backups* folder in your Drive. It keeps the last 30 backups (you can change this), and you can restore any backup with one tap
 - **Expenses** (repairs, property tax, electricity bills…) and **reports** (month-by-month collected vs spent, by building and by category)
 - Move-out with deposit refund and deductions, ledger per tenant, CSV exports, full backup download
 - Alerts on the home screen for overdue tenants, readings still to enter, agreements ending within a month, and vacant units
@@ -69,10 +72,19 @@ Repository secrets needed for the build: `KIRAYA_URL`, `KEYSTORE_BASE64` (the si
 4. **More → Settings**: check the due day, electricity rate per unit and late fee.
 5. Each month, enter the meter readings (Bills → Meter readings), then send reminders (More → Send reminders).
 
-## Data & backup
-Everything is kept in `/mnt/user/appdata/kiraya` (database `kiraya.db` plus repair photos in `uploads/`). To download a copy, use **More → Download full backup**. To restore, stop the container, replace `kiraya.db` with the backup file, and start the container again.
+## Google Drive backup setup (one time, about 5 minutes)
+1. On a computer, open console.cloud.google.com and create a project named **Kiraya**.
+2. Enable **Google Drive API**.
+3. Go to **Google Auth Platform → Branding**: set the app name to Kiraya, add your email, and choose audience **External**. Then go to **Audience → Publish app**. If you skip publishing, Google signs Kiraya out every 7 days.
+4. Go to **Clients → Create client**, choose type **TVs and Limited Input devices**, and copy the Client ID and Client secret.
+5. In Kiraya, open **More → Google Drive backup**, paste both keys, and tap **Connect Google Drive**. Then open google.com/device, enter the code Kiraya shows, and allow access.
 
-A daily job runs at 06:05 (in the TZ set above). It makes the month's bills (if auto-billing is on) and adds late fees to unpaid bills.
+Kiraya only gets access to files it creates itself (`drive.file` access), and this sign-in never uses or shows the server address. **Restore** downloads the chosen backup, restarts Kiraya and swaps the data in. The data from before the restore is kept as `before-restore-….db` in the app data folder. For the restart to happen, the container must have a restart policy: the template and the compose file both set `unless-stopped`.
+
+## Data & backup
+Everything is kept in `/mnt/user/appdata/kiraya` (database `kiraya.db` plus repair photos in `uploads/`). To download a copy (.zip), use **More → Download full backup**. To restore, stop the container, replace `kiraya.db` with the backup file, and start the container again.
+
+A daily job runs at 06:05 (in the TZ set above). It makes bills that are coming due (if auto-billing is on) and adds late fees to unpaid bills. The Google Drive backup runs at 02:30.
 
 ## Run without Docker
 ```bash

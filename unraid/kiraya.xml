@@ -6,6 +6,7 @@
   <Network>bridge</Network>
   <Shell>sh</Shell>
   <Privileged>false</Privileged>
+  <ExtraParams>--restart unless-stopped</ExtraParams>
   <Support>https://github.com/bdlnaredi/kiraya/issues</Support>
   <Project>https://github.com/bdlnaredi/kiraya</Project>
   <Overview>Kiraya - track and collect rent from tenants. Monthly bills with electricity meter readings, UPI QR payments, WhatsApp/SMS reminders, tenant login, deposits and agreements, late fees, expenses and tenant repair requests.</Overview>

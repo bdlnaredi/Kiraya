@@ -10,12 +10,19 @@ const thisMonth = () => todayStr().slice(0, 7);
 const monthName = (p) => { if (!p) return ''; const [y, m] = p.split('-'); return new Date(y, m - 1, 1).toLocaleString('en-IN', { month: 'short', year: 'numeric' }); };
 const niceDate = (d) => d ? new Date(d.replace(' ', 'T')).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '';
 const initials = (n) => (n || '?').split(/\s+/).map((w) => w[0]).slice(0, 2).join('').toUpperCase();
+const dueText = (day, adv) => adv ? `due on ${day} of the month before (paid in advance)` : `due on ${day} of the month`;
+const prevMonth = (p) => { const [y, m] = p.split('-').map(Number); const d = new Date(y, m - 2, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; };
 const pill = (s) => `<span class="pill ${esc(s)}">${esc(String(s).replace('_', ' '))}</span>`;
 
-const EXPENSE_CATS = ['Repair', 'Plumbing', 'Electrical', 'Painting', 'Cleaning', 'Property tax', 'Electricity bill', 'Water bill', 'Society / maintenance', 'Salary', 'Insurance', 'Loan / EMI', 'Other'];
+const EXPENSE_CATS = ['Salary', 'Repair', 'Plumbing', 'Electrical', 'Painting', 'Cleaning', 'Property tax', 'Electricity bill', 'Water bill', 'Society / maintenance', 'Salary', 'Insurance', 'Loan / EMI', 'Other'];
 const TICKET_CATS = ['Plumbing / water', 'Electrical', 'Appliance', 'Doors / windows / locks', 'Painting / walls', 'Cleaning / pests', 'Internet / TV', 'Other'];
 
 let STATE = { user: null, business: 'Kiraya' };
+const isOwner = () => STATE.user?.role === 'owner';
+const can = (...p) => isOwner() || (STATE.user?.role === 'staff' && p.some((x) => (STATE.user.perms || []).includes(x)));
+const JOBS = ['Guard', 'Sweeper', 'Manager', 'Caretaker', 'Electrician', 'Plumber', 'Gardener', 'Driver', 'Other'];
+const PERM_INFO = [['rent', 'Rent — bills, meter readings, collect & confirm payments, reminders'], ['tenants', 'Tenants — add/edit tenants, login PINs, move-out'],
+  ['repairs', 'Repairs — handle tenant repair requests and their costs'], ['salary', 'Salaries — pay guards, sweepers and other staff'], ['expenses', 'Expenses — add other expenses']];
 
 // ---------- core helpers ----------
 async function api(url, opts = {}) {
@@ -101,28 +108,29 @@ async function share(text) {
 }
 
 // ---------- routing ----------
-const OWNER_TABS = (dot) => [['', '🏠', 'Home'], ['tenants', '👥', 'Tenants'], ['bills', '🧾', 'Bills'], ['payments', '₹', 'Payments', dot.pay], ['repairs', '🔧', 'Repairs', dot.rep], ['more', '☰', 'More']];
+const OWNER_TABS = (dot) => [['', '🏠', 'Home'], can('rent', 'tenants') && ['tenants', '👥', 'Tenants'], can('rent') && ['bills', '🧾', 'Bills'],
+  can('rent') && ['payments', '₹', 'Payments', dot.pay], can('repairs') && ['repairs', '🔧', 'Repairs', dot.rep], ['more', '☰', 'More']].filter(Boolean);
 const TENANT_TABS = [['', '🏠', 'Home'], ['bills', '🧾', 'Bills'], ['repairs', '🔧', 'Repairs'], ['account', '👤', 'Account']];
 let DOTS = { pay: 0, rep: 0 };
-const OWNER_ROUTES = { '': ownerHome, tenants: tenantsPage, tenant: tenantPage, bills: billsPage, payments: paymentsPage, repairs: repairsPage, ticket: ticketPage, more: morePage, properties: propertiesPage, expenses: expensesPage, reports: reportsPage, reminders: remindersPage, settings: settingsPage };
+const OWNER_ROUTES = { staff: staffPage, member: memberPage, backup: backupPage, '': ownerHome, tenants: tenantsPage, tenant: tenantPage, bills: billsPage, payments: paymentsPage, repairs: repairsPage, ticket: ticketPage, more: morePage, properties: propertiesPage, expenses: expensesPage, reports: reportsPage, reminders: remindersPage, settings: settingsPage };
 const TENANT_ROUTES = { '': myHome, bills: myBills, repairs: myRepairs, ticket: ticketPage, account: myAccount };
 
 async function route() {
   closeModal();
   const [name, arg] = location.hash.slice(1).split('/');
   if (!STATE.user) { setTabs(null); return STATE.setup ? setupPage() : loginPage(); }
-  const owner = STATE.user.role === 'owner';
+  const owner = STATE.user.role !== 'tenant'; // owner and staff share the management screens
   const routes = owner ? OWNER_ROUTES : TENANT_ROUTES;
   const fn = routes[name] || routes[''];
   setTabs(owner ? OWNER_TABS(DOTS) : TENANT_TABS, routes[name] ? (['tenant'].includes(name) ? 'tenants' : name === 'ticket' ? 'repairs' : name) : '');
-  if (owner && ['properties', 'expenses', 'reports', 'reminders', 'settings'].includes(name)) setTabs(OWNER_TABS(DOTS), 'more');
+  if (owner && ['properties', 'expenses', 'reports', 'reminders', 'settings', 'backup', 'staff', 'member'].includes(name)) setTabs(OWNER_TABS(DOTS), 'more');
   try { await fn(arg); } catch (e) { if (e.message !== 'Please log in') view(`<div class="empty">${esc(e.message)}</div>`); }
 }
 window.addEventListener('hashchange', route);
 
 async function boot() {
   const s = await api('/api/status');
-  STATE.user = s.user; STATE.setup = s.setup_needed; STATE.business = s.business_name; STATE.app_link = s.app_link;
+  STATE.user = s.user; STATE.setup = s.setup_needed; STATE.business = s.business_name; STATE.app_link = s.app_link; STATE.advance = s.rent_in_advance; STATE.dueDay = s.default_due_day;
   route();
 }
 
@@ -154,6 +162,7 @@ function setupPage() {
 async function ownerHome() {
   setTop(STATE.business);
   const d = await api('/api/dashboard');
+  if (!isOwner()) return staffHome(d);
   DOTS = { pay: d.pending_payments.length || 0, rep: d.open_tickets.length || 0 }; setTabs(OWNER_TABS(DOTS), '');
   const props = d.tenant_count === 0 && d.vacant.length === 0;
   if (props) {
@@ -164,7 +173,8 @@ async function ownerHome() {
   const pct = d.billed ? Math.min(100, Math.round((d.collected / d.billed) * 100)) : 0;
   view(`
     ${!d.bills_generated ? `<div class="card" style="border-color:var(--amber)"><h2>Bills for ${monthName(d.period)} are not made yet</h2><button class="btn primary" id="gen">Make bills now</button></div>` : ''}
-    ${d.readings_pending ? `<div class="card"><h2>${d.readings_pending} meter reading${d.readings_pending > 1 ? 's' : ''} to enter for ${monthName(d.period)}</h2><a class="btn primary" href="#bills">Enter readings</a></div>` : ''}
+    ${d.readings_pending ? `<div class="card"><h2>${d.readings_pending} meter reading${d.readings_pending > 1 ? 's' : ''} to enter</h2><p class="hint" style="margin-top:-4px">Electricity used in ${monthName(d.usage_period)}, charged on the ${monthName(d.readings_period)} bills</p><a class="btn primary" href="#bills">Enter readings</a></div>` : ''}
+    ${!d.gdrive.connected ? `<div class="card"><h2>Your data is not backed up to Google Drive</h2><a class="btn" href="#backup">Set up backup</a></div>` : d.gdrive.last_error ? `<div class="card" style="border-color:var(--red)"><h2 class="red">Google Drive backup failed</h2><div class="hint">${esc(d.gdrive.last_error)}</div><a class="btn small" href="#backup" style="margin-top:8px">Open backup</a></div>` : ''}
     <div class="stats">
       <div class="stat hero"><div class="k">Total to collect (all tenants)</div><div class="v">${rs(d.outstanding)}</div></div>
       <div class="stat"><div class="k">Received in ${monthName(d.period)}</div><div class="v green">${rs(d.collected)}</div><div class="bar"><i style="width:${pct}%"></i></div><div class="hint">This month's bills: ${rs(d.billed)}</div></div>
@@ -179,6 +189,7 @@ async function ownerHome() {
     ${d.open_tickets.length ? `<div class="card"><h2>Repair requests <a class="btn small" href="#repairs">All</a></h2><ul class="list">${d.open_tickets.slice(0, 5).map((k) => `
       <li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${esc(k.tenant_name || '')} · ${esc(k.unit_label)} · ${niceDate(k.created_at)}</div></div>${pill(k.priority === 'normal' ? k.status : k.priority)}</li>`).join('')}</ul></div>` : ''}
     ${d.expiring.length ? `<div class="card"><h2>Agreements ending soon</h2><ul class="list">${d.expiring.map((t) => `<li class="tap" data-t="${t.id}"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div><div class="${t.agreement_end < todayStr() ? 'red' : ''}">${niceDate(t.agreement_end)}</div></li>`).join('')}</ul></div>` : ''}
+    ${salaryCard(d)}
     ${d.vacant.length ? `<div class="card"><h2>Vacant units</h2><ul class="list">${d.vacant.map((u) => `<li><div class="main"><div class="t">${esc(u.pname)} – ${esc(u.name)}</div><div class="s">Rent ${rs(u.rent)}</div></div><button class="btn small" data-addt="${u.id}">Add tenant</button></li>`).join('')}</ul></div>` : ''}
   `);
   $('#gen') && ($('#gen').onclick = async () => { const r = await api('/api/bills/generate', { body: {} }).catch(fail); if (r) { toast(`${r.created} bills made`); route(); } });
@@ -187,6 +198,24 @@ async function ownerHome() {
   $$('[data-t]').forEach((li) => (li.onclick = (e) => { if (!e.target.closest('button')) go('tenant/' + li.dataset.t); }));
   $$('[data-wa]').forEach((b) => (b.onclick = async () => { const r = await api(`/api/tenants/${b.dataset.wa}/reminder`); window.open(r.whatsapp, '_blank'); }));
   $$('[data-addt]').forEach((b) => (b.onclick = () => tenantForm(null, Number(b.dataset.addt))));
+}
+
+function salaryCard(d) {
+  if (!d.salaries_due?.length) return '';
+  return `<div class="card"><h2>Salaries to pay · ${monthName(d.salaries_due[0].period)} <a class="btn small" href="#staff">Staff</a></h2><ul class="list">${d.salaries_due.map((st) => `
+    <li class="tap" onclick="go('member/${st.id}')"><div class="main"><div class="t">${esc(st.name)}</div><div class="s">${esc(st.job)} · pay day ${st.pay_day}${st.paid ? ` · paid ${rs(st.paid)}` : ''}</div></div><div class="amt">${rs(st.salary - st.paid)}</div></li>`).join('')}</ul></div>`;
+}
+/** Home for staff: only the parts their permissions allow. */
+function staffHome(d) {
+  DOTS = { pay: (d.pending_payments || []).length, rep: d.open_tickets.length }; setTabs(OWNER_TABS(DOTS), '');
+  view(`<div class="card"><h2>Namaste ${esc(STATE.user.name.split(' ')[0])}</h2><div class="muted" style="font-size:14px">You can: ${PERM_INFO.filter(([p]) => can(p)).map(([, l]) => esc(l.split(' — ')[0])).join(', ') || 'nothing yet — ask the owner'}</div></div>
+    ${can('rent') ? `
+    ${d.readings_pending ? `<div class="card"><h2>${d.readings_pending} meter reading${d.readings_pending > 1 ? 's' : ''} to enter</h2><a class="btn primary" href="#bills">Enter readings</a></div>` : ''}
+    <div class="stats"><div class="stat hero"><div class="k">Total to collect</div><div class="v">${rs(d.outstanding)}</div></div></div>
+    ${d.pending_payments.length ? `<div class="card"><h2>UPI payments to check</h2><a class="btn" href="#payments">${d.pending_payments.length} waiting</a></div>` : ''}
+    <div class="card"><h2>Overdue</h2>${d.overdue.length ? `<ul class="list">${d.overdue.map((t) => `<li class="tap" onclick="go('tenant/${t.id}')"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div><div class="amt red">${rs(t.overdue)}</div></li>`).join('')}</ul>` : '<div class="muted">Nobody is overdue</div>'}</div>` : ''}
+    ${can('repairs') ? `<div class="card"><h2>Open repair requests</h2>${d.open_tickets.length ? `<ul class="list">${d.open_tickets.map((k) => `<li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${esc(k.tenant_name || '')} · ${esc(k.unit_label)}</div></div>${pill(k.priority === 'normal' ? k.status : k.priority)}</li>`).join('')}</ul>` : '<div class="muted">No open requests</div>'}</div>` : ''}
+    ${salaryCard(d)}`);
 }
 
 // ---------- tenants ----------
@@ -200,10 +229,10 @@ async function tenantsPage() {
       <li class="tap" data-id="${t.id}" data-s="${esc((t.name + ' ' + t.phone + ' ' + t.unit_label).toLowerCase())}"><div class="avatar">${esc(initials(t.name))}</div>
       <div class="main"><div class="t">${esc(t.name)} ${t.active ? '' : pill('moved out')}</div><div class="s">${esc(t.unit_label || 'No unit')} · Rent ${rs(t.rent)}</div></div>
       <div class="amt ${t.overdue > 0 ? 'red' : t.balance > 0 ? '' : 'green'}">${t.balance > 0 ? rs(t.balance) : t.balance < 0 ? rs(-t.balance) + ' adv' : 'Clear'}</div></li>`).join('') || '<li class="empty">No tenants yet</li>'}</ul></div>
-      <button class="btn primary fab" id="addt">+ Add tenant</button>`);
+      ${can('tenants') ? '<button class="btn primary fab" id="addt">+ Add tenant</button>' : ''}`);
     $('#q').oninput = (e) => { const q = e.target.value.toLowerCase(); $$('#tl li[data-s]').forEach((li) => (li.hidden = !li.dataset.s.includes(q))); };
     $$('#tl li[data-id]').forEach((li) => (li.onclick = () => go('tenant/' + li.dataset.id)));
-    $('#addt').onclick = () => tenantForm();
+    $('#addt') && ($('#addt').onclick = () => tenantForm());
   };
   $('#showall').onclick = () => { all = !all; $('#showall').textContent = all ? 'Current only' : 'Show past'; draw(); };
   await draw();
@@ -214,7 +243,7 @@ async function tenantForm(t, unitId) {
   const units = [['', '— No unit —']];
   for (const p of props) for (const u of p.units) if (!u.tenant_id || (t && u.tenant_id === t.id)) units.push([u.id, `${p.name} – ${u.name} (${rs(u.rent)})`]);
   if (units.length === 1 && !t) toast('Tip: add your building and units first (More → Properties)');
-  const v = t ? { ...t } : { unit_id: unitId || '', move_in: todayStr(), agreement_start: todayStr(), due_day: 5, hike_pct: 0, hike_months: 11, elec_metered: true, members: 1, hike_note: '' };
+  const v = t ? { ...t } : { unit_id: unitId || '', move_in: todayStr(), agreement_start: todayStr(), due_day: '', hike_pct: 0, hike_months: 11, elec_metered: true, members: 1, hike_note: '' };
   if (!t && unitId) { for (const p of props) for (const u of p.units) if (u.id === unitId) { v.rent = u.rent; v.deposit = u.deposit; } }
   formModal({
     title: t ? `Edit ${t.name}` : 'Add tenant', submit: t ? 'Save' : 'Add tenant', values: v,
@@ -225,7 +254,7 @@ async function tenantForm(t, unitId) {
         { name: 'members', label: 'People living', type: 'number', step: 1 }, { name: 'email', label: 'Email', type: 'email' },
         { name: 'id_proof', label: 'ID proof (e.g. Aadhaar last 4)' }, { name: 'move_in', label: 'Move-in date', type: 'date' } ] },
       { legend: 'Rent', cols: true, fields: [
-        { name: 'rent', label: 'Monthly rent ₹', type: 'number' }, { name: 'due_day', label: 'Due on day of month', type: 'number', step: 1 },
+        { name: 'rent', label: 'Monthly rent ₹', type: 'number' }, { name: 'due_day', label: STATE.advance ? 'Due on day (month before)' : 'Due on day of month', type: 'number', step: 1, hint: `Blank = ${STATE.dueDay}` },
         { name: 'hike_pct', label: 'Rent increase %', type: 'number', hint: '0 = no increase' }, { name: 'hike_months', label: 'Increase every (months)', type: 'number', step: 1 },
         { name: 'water_charge', label: 'Water ₹ / month', type: 'number' }, { name: 'maintenance_charge', label: 'Maintenance ₹ / month', type: 'number' } ] },
       { legend: 'Electricity', cols: true, fields: [
@@ -243,14 +272,16 @@ async function tenantForm(t, unitId) {
     },
   });
 }
-function showPin(id, name, phone, pin, isNew) {
+function showPin(id, name, phone, pin, isNew) { showLogin(name, phone, pin, isNew ? 'tenant-new' : 'tenant', () => go('tenant/' + id)); }
+function showLogin(name, phone, pin, kind, done) {
   const link = STATE.app_link || '';
-  const text = `Namaste ${name}, you can now see your rent bills, pay by UPI and raise repair requests in the Kiraya app.${link ? `\nDownload the app: ${link}` : ''}\nLogin mobile: ${phone}\nPIN: ${pin}`;
-  const s = openModal(`<h3>${isNew ? 'Tenant added' : 'New PIN made'}</h3><p>${esc(name)} logs in with mobile <b>${esc(phone)}</b> and PIN</p>
+  const what = kind === 'staff' ? `you can now log in to ${STATE.business} on the Kiraya app.` : 'you can now see your rent bills, pay by UPI and raise repair requests in the Kiraya app.';
+  const text = `Namaste ${name}, ${what}${link ? `\nDownload the app: ${link}` : ''}\nLogin mobile: ${phone}\nPIN: ${pin}`;
+  const s = openModal(`<h3>${kind === 'tenant-new' ? 'Tenant added' : 'Login PIN ready'}</h3><p>${esc(name)} logs in with mobile <b>${esc(phone)}</b> and PIN</p>
     <p style="font-size:36px;font-weight:800;letter-spacing:6px;text-align:center;margin:6px 0">${esc(pin)}</p><p class="hint">Note it down — it won't be shown again. You can make a new PIN anytime.</p>
     <div class="actions"><a class="btn wa" target="_blank" href="https://wa.me/91${esc(String(phone).replace(/\D/g, '').slice(-10))}?text=${encodeURIComponent(text)}">Send on WhatsApp</a><button class="btn" id="cp">Share</button><button class="btn primary" id="ok" style="flex:1">Done</button></div>`);
   $('#cp', s).onclick = () => share(text);
-  $('#ok', s).onclick = () => { closeModal(); go('tenant/' + id); };
+  $('#ok', s).onclick = () => { closeModal(); done(); };
 }
 
 async function tenantPage(id) {
@@ -262,8 +293,8 @@ async function tenantPage(id) {
     <div class="stats"><div class="stat hero"><div class="k">${L.balance >= 0 ? 'Amount due' : 'Advance paid'} · ${esc(t.unit_label || 'No unit')}</div><div class="v">${rs(Math.abs(L.balance))}</div>
       ${t.active ? '' : `<div class="hint" style="color:#fff">Moved out ${niceDate(t.move_out)}</div>`}</div></div>
     <div class="actions" style="margin:-2px 0 14px">
-      <button class="btn primary" id="pay">Record payment</button>
-      <a class="btn wa" target="_blank" href="${esc(t.reminder.whatsapp)}">WhatsApp</a><a class="btn" href="${esc(t.reminder.sms)}">SMS</a><a class="btn" href="tel:+91${esc(ph)}">Call</a>
+      ${can('rent') ? `<button class="btn primary" id="pay">Record payment</button>
+      <a class="btn wa" target="_blank" href="${esc(t.reminder.whatsapp)}">WhatsApp</a><a class="btn" href="${esc(t.reminder.sms)}">SMS</a>` : ''}<a class="btn" href="tel:+91${esc(ph)}">Call</a>
     </div>
     <div class="seg" id="seg"><button data-s="ledger" class="on">Ledger</button><button data-s="bills">Bills</button><button data-s="payments">Payments</button><button data-s="repairs">Repairs</button><button data-s="info">Details</button></div>
     <div id="sec"></div>`);
@@ -275,18 +306,18 @@ async function tenantPage(id) {
     payments: () => `<div class="card" style="padding:4px 14px"><ul class="list">${t.all_payments.map((p) => `<li><div class="main"><div class="t">${rs(p.amount)} ${p.status !== 'confirmed' ? pill(p.status) : ''}</div>
       <div class="s">${niceDate(p.date)} · ${esc(p.method.toUpperCase())}${p.ref ? ' · ' + esc(p.ref) : ''}${p.note ? ' · ' + esc(p.note) : ''}</div></div>
       ${p.status === 'confirmed' ? `<a class="btn small" target="_blank" href="/api/payments/${p.id}/pdf">Receipt</a>` : ''}
-      ${p.status === 'pending' ? `<button class="btn small primary" data-conf="${p.id}">Confirm</button>` : ''}<button class="btn small danger" data-del="${p.id}">✕</button></li>`).join('') || '<li class="empty">No payments yet</li>'}</ul></div>`,
+      ${p.status === 'pending' ? `<button class="btn small primary" data-conf="${p.id}">Confirm</button>` : ''}${isOwner() ? `<button class="btn small danger" data-del="${p.id}">✕</button>` : ''}</li>`).join('') || '<li class="empty">No payments yet</li>'}</ul></div>`,
     repairs: () => `<div class="card" style="padding:4px 14px"><ul class="list">${t.tickets.map((k) => `<li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${niceDate(k.created_at)} · ${esc(k.category)}</div></div>${pill(k.status)}</li>`).join('') || '<li class="empty">No repair requests</li>'}</ul></div>`,
     info: () => `<div class="card"><dl class="kv">
       <dt>Phone</dt><dd>${esc(t.phone)}</dd>${t.email ? `<dt>Email</dt><dd>${esc(t.email)}</dd>` : ''}<dt>People</dt><dd>${esc(t.members)}</dd>${t.id_proof ? `<dt>ID proof</dt><dd>${esc(t.id_proof)}</dd>` : ''}
-      <dt>Moved in</dt><dd>${niceDate(t.move_in) || '—'}</dd><dt>Rent</dt><dd>${rs(t.rent)} / month, due day ${t.due_day}</dd>
+      <dt>Moved in</dt><dd>${niceDate(t.move_in) || '—'}</dd><dt>Rent</dt><dd>${rs(t.rent)} / month, ${dueText(t.due_day || STATE.dueDay, STATE.advance)}</dd>
       <dt>Rent increase</dt><dd>${t.hike_pct ? `${t.hike_pct}% every ${t.hike_months} months (last ${niceDate(t.rent_revised_on)})` : 'None'}</dd>
       <dt>Water / Maint.</dt><dd>${rs(t.water_charge)} / ${rs(t.maintenance_charge)}</dd>
       <dt>Electricity</dt><dd>${t.elec_metered ? `Meter, last reading ${t.last_reading}${t.elec_rate != null ? ` @ ₹${t.elec_rate}` : ''}` : 'Not billed'}</dd>
       <dt>Deposit</dt><dd>${rs(t.deposit)} (received ${rs(t.deposit_paid)})${t.deposit_refunded ? `<br>Refunded ${rs(t.deposit_refunded)}` : ''}</dd>${t.deposit_note ? `<dt>Deposit note</dt><dd>${esc(t.deposit_note)}</dd>` : ''}
       <dt>Agreement</dt><dd>${niceDate(t.agreement_start) || '—'} → ${niceDate(t.agreement_end) || '—'}</dd>${t.notes ? `<dt>Notes</dt><dd>${esc(t.notes)}</dd>` : ''}</dl>
-      <div class="actions"><button class="btn" id="edit">Edit</button><button class="btn" id="pin">${t.has_login ? 'New login PIN' : 'Give login'}</button>
-      ${t.active ? '<button class="btn danger" id="mo">Move out</button>' : '<button class="btn danger" id="delt">Delete for ever</button>'}</div></div>`,
+      ${can('tenants') ? `<div class="actions"><button class="btn" id="edit">Edit</button><button class="btn" id="pin">${t.has_login ? 'New login PIN' : 'Give login'}</button>
+      ${t.active ? '<button class="btn danger" id="mo">Move out</button>' : isOwner() ? '<button class="btn danger" id="delt">Delete for ever</button>' : ''}</div>` : ''}</div>`,
   };
   const show = (k) => {
     $$('#seg button').forEach((b) => b.classList.toggle('on', b.dataset.s === k)); $('#sec').innerHTML = secs[k]();
@@ -302,7 +333,7 @@ async function tenantPage(id) {
     $('#delt') && ($('#delt').onclick = async () => { if (await confirmBox(`Delete ${t.name} and all their bills and payments? This can't be undone.`, 'Delete')) { await api('/api/tenants/' + t.id, { method: 'DELETE' }); go('tenants'); } });
   };
   $$('#seg button').forEach((b) => (b.onclick = () => show(b.dataset.s)));
-  $('#pay').onclick = () => paymentForm(t.id, Math.max(0, L.balance));
+  $('#pay') && ($('#pay').onclick = () => paymentForm(t.id, Math.max(0, L.balance)));
   show('ledger');
 }
 
@@ -330,10 +361,10 @@ async function billModal(id) {
   formModal({
     title: `${b.name} · ${monthName(b.period)}`, submit: 'Save bill', values: b,
     extra: `<div class="card" style="background:var(--bg)"><dl class="kv"><dt>Total</dt><dd><b>${rs(b.total)}</b></dd><dt>Paid</dt><dd>${rs(b.paid_amount)}</dd><dt>Status</dt><dd>${pill(b.status)}</dd></dl></div>
-      <div class="actions"><a class="btn" target="_blank" href="/api/bills/${b.id}/pdf">Bill PDF</a><button type="button" class="btn danger" id="delb">Delete bill</button></div><br>`,
+      <div class="actions"><a class="btn" target="_blank" href="/api/bills/${b.id}/pdf">Bill PDF</a>${isOwner() ? '<button type="button" class="btn danger" id="delb">Delete bill</button>' : ''}</div><br>`,
     fields: [
-      { legend: 'Electricity', cols: true, fields: [{ name: 'elec_prev', label: 'Previous reading', type: 'number' }, { name: 'elec_curr', label: 'Current reading', type: 'number' }, { name: 'elec_rate', label: '₹ per unit', type: 'number' }] },
-      { legend: 'Charges', cols: true, fields: [{ name: 'rent', label: 'Rent ₹', type: 'number' }, { name: 'water', label: 'Water ₹', type: 'number' }, { name: 'maintenance', label: 'Maintenance ₹', type: 'number' },
+      { legend: `Electricity used in ${monthName(b.usage_period)}`, cols: true, fields: [{ name: 'elec_prev', label: 'Previous reading', type: 'number' }, { name: 'elec_curr', label: 'Current reading', type: 'number' }, { name: 'elec_rate', label: '₹ per unit', type: 'number' }] },
+      { legend: 'Charges', cols: true, fields: [{ name: 'rent', label: `Rent for ${monthName(b.period)} ₹`, type: 'number' }, { name: 'water', label: 'Water ₹', type: 'number' }, { name: 'maintenance', label: 'Maintenance ₹', type: 'number' },
         { name: 'late_fee', label: 'Late fee ₹', type: 'number' }, { name: 'other', label: 'Other ₹', type: 'number' }, { name: 'other_note', label: 'Other — for what' }, { name: 'due_date', label: 'Due date', type: 'date', full: true }] },
     ],
     onSubmit: async (d) => {
@@ -342,28 +373,29 @@ async function billModal(id) {
       closeModal(); toast('Bill saved'); route();
     },
   });
-  $('#delb').onclick = async () => { if (await confirmBox('Delete this bill?', 'Delete')) { await api('/api/bills/' + b.id, { method: 'DELETE' }); closeModal(); route(); } };
+  $('#delb') && ($('#delb').onclick = async () => { if (await confirmBox('Delete this bill?', 'Delete')) { await api('/api/bills/' + b.id, { method: 'DELETE' }); closeModal(); route(); } });
 }
 
 // ---------- bills ----------
-let BILL_PERIOD = thisMonth();
+let BILL_PERIOD = null;
 async function billsPage() {
   setTop('Bills', { actions: '<button id="rd">Meter readings</button>' });
-  const { bills, period } = await api('/api/bills?period=' + BILL_PERIOD);
+  const { bills, period, usage_period, rent_in_advance } = await api('/api/bills' + (BILL_PERIOD ? '?period=' + BILL_PERIOD : ''));
   const tot = bills.reduce((a, b) => a + b.total, 0), bal = bills.reduce((a, b) => a + b.balance, 0);
   view(`<div class="row" style="margin-bottom:12px"><input type="month" id="pm" value="${period}" class="grow" style="flex:1"><button class="btn primary" id="gen">Make bills</button></div>
+    ${rent_in_advance ? `<p class="hint" style="margin-top:-4px">Rent for ${monthName(period)}, paid in advance · electricity used in ${monthName(usage_period)}</p>` : ''}
     <div class="stats"><div class="stat"><div class="k">Billed</div><div class="v">${rs(tot)}</div></div><div class="stat"><div class="k">Still unpaid</div><div class="v ${bal > 0 ? 'red' : 'green'}">${rs(bal)}</div></div></div>
     <div class="card" style="padding:4px 14px"><ul class="list">${bills.map((b) => `<li class="tap" data-id="${b.id}" data-t="${b.tenant_id}"><div class="main"><div class="t">${esc(b.name)} ${pill(b.status)}</div>
       <div class="s">${esc(b.unit_label)} · Rent ${rs(b.rent)}${b.elec_rate ? (b.elec_curr == null ? ' · <span class="red">reading needed</span>' : ` · ${b.elec_units}u ${rs(b.elec_amount)}`) : ''}${b.late_fee ? ' · Late ' + rs(b.late_fee) : ''}</div></div>
       <div class="amt">${rs(b.total)}${b.balance > 0 && b.balance < b.total ? `<div class="s">due ${rs(b.balance)}</div>` : ''}</div></li>`).join('') || `<li class="empty">No bills for ${monthName(period)}. Tap “Make bills”.</li>`}</ul></div>
-    <p class="hint">Bills are made automatically every month on the 1st (change in Settings). Tap a bill to add meter reading, extra charges or late fee.</p>`);
+    <p class="hint">${rent_in_advance ? 'Each month’s bill is made automatically a few days before it falls due, in the month before.' : 'Bills are made automatically on the 1st.'} Change this in Settings. Tap a bill to add a meter reading, extra charges or a late fee.</p>`);
   $('#pm').onchange = (e) => { BILL_PERIOD = e.target.value || thisMonth(); route(); };
   $('#gen').onclick = async () => { const r = await api('/api/bills/generate', { body: { period: BILL_PERIOD } }).catch(fail); if (r) { toast(r.created ? `${r.created} new bills made` : 'All bills already made'); route(); } };
   $$('li[data-id]').forEach((li) => (li.onclick = () => billModal(Number(li.dataset.id))));
   $('#rd').onclick = () => {
     const m = bills.filter((b) => b.elec_rate > 0);
     if (!m.length) return toast('No metered bills this month');
-    const s = openModal(`<h3>Meter readings · ${monthName(period)}</h3><form id="rf">${m.map((b) => `<div class="f"><label>${esc(b.name)} · ${esc(b.unit_label)} — previous ${b.elec_prev ?? 0}</label>
+    const s = openModal(`<h3>Meter readings · ${monthName(usage_period)} usage</h3><p class="hint">Charged on the ${monthName(period)} bills</p><form id="rf">${m.map((b) => `<div class="f"><label>${esc(b.name)} · ${esc(b.unit_label)} — previous ${b.elec_prev ?? 0}</label>
       <input type="number" step="any" inputmode="decimal" name="${b.id}" value="${b.elec_curr ?? ''}" placeholder="Current reading"></div>`).join('')}
       <div class="actions"><button type="button" class="btn" data-x>Cancel</button><button class="btn primary" style="flex:1">Save all</button></div></form>`);
     $('[data-x]', s).onclick = closeModal;
@@ -385,7 +417,7 @@ async function paymentsPage() {
   view(`<div class="seg"><button data-p="pending" class="${PAY_TAB === 'pending' ? 'on' : ''}">To confirm</button><button data-p="month" class="${PAY_TAB === 'month' ? 'on' : ''}">This month</button><button data-p="all" class="${PAY_TAB === 'all' ? 'on' : ''}">All</button></div>
     ${PAY_TAB !== 'pending' ? `<div class="stat" style="margin-bottom:12px"><div class="k">Received</div><div class="v green">${rs(tot)}</div></div>` : ''}
     <div class="card" style="padding:4px 14px"><ul class="list">${list.map((p) => `<li><div class="main"><div class="t">${esc(p.name)} · ${rs(p.amount)} ${p.status !== 'confirmed' ? pill(p.status) : ''}</div>
-      <div class="s">${niceDate(p.date)} · ${esc(p.method.toUpperCase())}${p.ref ? ' · ' + esc(p.ref) : ''}${p.submitted_by === 'tenant' ? ' · sent by tenant' : ''}</div></div>
+      <div class="s">${niceDate(p.date)} · ${esc(p.method.toUpperCase())}${p.ref ? ' · ' + esc(p.ref) : ''}${p.submitted_by === 'tenant' ? ' · sent by tenant' : p.received_by ? ' · collected by ' + esc(p.received_by) : ''}</div></div>
       ${p.status === 'pending' ? `<button class="btn small" data-rej="${p.id}">Reject</button><button class="btn small primary" data-conf="${p.id}">Confirm</button>` : p.status === 'confirmed' ? `<a class="btn small" target="_blank" href="/api/payments/${p.id}/pdf">Receipt</a>` : ''}</li>`).join('') ||
       `<li class="empty">${PAY_TAB === 'pending' ? 'No payments waiting. When a tenant pays by UPI and sends the UTR, it shows here for you to check in your bank app.' : 'No payments'}</li>`}</ul></div>
     <button class="btn primary fab" id="add">+ Record payment</button>`);
@@ -449,12 +481,13 @@ async function ticketPage(id) {
 function morePage() {
   setTop('More');
   view(`<div class="card" style="padding:4px 14px"><ul class="list">
-    ${[['properties', '🏢', 'Buildings & units', 'Add rooms, flats, shops'], ['expenses', '🧰', 'Expenses', 'Repairs, tax, bills you pay'], ['reports', '📊', 'Reports', 'Month-wise income vs spend'],
-      ['reminders', '📣', 'Send reminders', 'WhatsApp / SMS everyone with dues'], ['settings', '⚙️', 'Settings', 'UPI, due date, late fee, electricity rate']]
-      .map(([h, ic, t, s]) => `<li class="tap" onclick="go('${h}')"><div class="avatar">${ic}</div><div class="main"><div class="t">${t}</div><div class="s">${s}</div></div><span class="muted">›</span></li>`).join('')}</ul></div>
-    <div class="card"><h2>Export & backup</h2><div class="actions">
+    ${[isOwner() && ['properties', '🏢', 'Buildings & units', 'Add rooms, flats, shops'], can('salary') && ['staff', '🧑‍🔧', 'Staff & salaries', 'Guards, sweepers, manager — logins and pay'],
+      can('expenses', 'salary') && ['expenses', '🧰', 'Expenses', can('expenses') ? 'Repairs, tax, bills you pay' : 'Salaries paid'], isOwner() && ['reports', '📊', 'Reports', 'Month-wise income vs spend'],
+      can('rent') && ['reminders', '📣', 'Send reminders', 'WhatsApp / SMS everyone with dues'], isOwner() && ['backup', '☁️', 'Google Drive backup', 'Automatic backups and restore'], isOwner() && ['settings', '⚙️', 'Settings', 'UPI, due date, late fee, electricity rate']]
+      .filter(Boolean).map(([h, ic, t, s]) => `<li class="tap" onclick="go('${h}')"><div class="avatar">${ic}</div><div class="main"><div class="t">${t}</div><div class="s">${s}</div></div><span class="muted">›</span></li>`).join('')}</ul></div>
+    ${isOwner() ? `<div class="card"><h2>Export & backup</h2><div class="actions">
       <a class="btn small" href="/api/export/payments">Payments CSV</a><a class="btn small" href="/api/export/bills">Bills CSV</a><a class="btn small" href="/api/export/expenses">Expenses CSV</a><a class="btn small" href="/api/export/tenants">Tenants CSV</a>
-      <a class="btn small" href="/api/backup">Download full backup</a></div><p class="hint">Your data lives in the app's /data folder on Unraid; the backup file is a copy of it.</p></div>
+      <a class="btn small" href="/api/backup">Download full backup</a></div><p class="hint">The backup file (.zip) has all data and repair photos. For automatic backups use Google Drive backup.</p></div>` : ''}
     <div class="card"><div class="actions"><button class="btn" id="pw">Change password</button><button class="btn danger" id="lo">Log out</button></div></div>`);
   $('#pw').onclick = changePassword; $('#lo').onclick = logout;
 }
@@ -495,11 +528,11 @@ async function expensesPage() {
   view(`<div class="row" style="margin-bottom:12px"><input type="month" id="em" value="${EXP_MONTH}" style="flex:1"></div>
     <div class="stat" style="margin-bottom:12px"><div class="k">Spent in ${monthName(EXP_MONTH)}</div><div class="v">${rs(tot)}</div></div>
     <div class="card" style="padding:4px 14px"><ul class="list">${list.map((e) => `<li><div class="main"><div class="t">${esc(e.category)} · ${rs(e.amount)}</div>
-      <div class="s">${niceDate(e.date)}${e.pname ? ' · ' + esc(e.pname) : ''}${e.unit_label ? ' · ' + esc(e.unit_label) : ''}${e.note ? ' · ' + esc(e.note) : ''}${e.ticket_id ? ` · <a href="#ticket/${e.ticket_id}">repair</a>` : ''}</div></div>
-      <button class="btn small danger" data-del="${e.id}">✕</button></li>`).join('') || '<li class="empty">No expenses this month</li>'}</ul></div><button class="btn primary fab" id="add">+ Expense</button>`);
+      <div class="s">${niceDate(e.date)}${e.created_by && e.created_by !== 'Owner' ? ' · by ' + esc(e.created_by) : ''}${e.pname ? ' · ' + esc(e.pname) : ''}${e.unit_label ? ' · ' + esc(e.unit_label) : ''}${e.note ? ' · ' + esc(e.note) : ''}${e.ticket_id ? ` · <a href="#ticket/${e.ticket_id}">repair</a>` : ''}</div></div>
+      ${isOwner() ? `<button class="btn small danger" data-del="${e.id}">✕</button>` : ''}</li>`).join('') || '<li class="empty">No expenses this month</li>'}</ul></div>${can('expenses') ? '<button class="btn primary fab" id="add">+ Expense</button>' : ''}`);
   $('#em').onchange = (e) => { EXP_MONTH = e.target.value || thisMonth(); route(); };
   $$('[data-del]').forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this expense?', 'Delete')) { await api('/api/expenses/' + b.dataset.del, { method: 'DELETE' }); route(); } }));
-  $('#add').onclick = () => formModal({ title: 'Add expense', values: { date: todayStr(), category: 'Repair' },
+  if ($('#add')) $('#add').onclick = () => formModal({ title: 'Add expense', values: { date: todayStr(), category: 'Repair' },
     fields: [{ name: 'amount', label: 'Amount ₹', type: 'number', req: true }, { name: 'category', label: 'Category', type: 'select', options: EXPENSE_CATS.map((c) => [c, c]) },
       { name: 'property_id', label: 'Building', type: 'select', options: [['', '— All / general —'], ...props.map((p) => [p.id, p.name])] }, { name: 'date', label: 'Date', type: 'date' }, { name: 'note', label: 'Note', ph: 'Paid to, what for' }],
     onSubmit: async (d) => { await api('/api/expenses', { body: d }); closeModal(); route(); } });
@@ -538,15 +571,155 @@ async function settingsPage() {
     { legend: 'Business', fields: [{ name: 'business_name', label: 'Business / building name' }, { name: 'owner_name', label: 'Owner name (on bills)' }, { name: 'owner_phone', label: 'Owner phone (on bills)', type: 'tel' }] },
     { legend: 'UPI — where tenants pay', fields: [{ name: 'upi_id', label: 'UPI ID', ph: 'name@okhdfcbank', hint: 'Shown as a QR on every bill and in the tenant app' }, { name: 'upi_name', label: 'Name on UPI account' }] },
     { legend: 'Monthly bills', cols: true, fields: [
-      { name: 'default_due_day', label: 'Default due day', type: 'number', step: 1 }, { name: 'elec_rate', label: 'Electricity ₹ per unit', type: 'number' },
-      { name: 'auto_generate', label: 'Make bills automatically on the 1st', type: 'select', options: [['1', 'Yes'], ['0', 'No, I will tap “Make bills”']], full: true }] },
+      { name: 'rent_in_advance', label: 'When is rent due?', type: 'select', full: true, options: [['1', 'In advance (Dec rent due in Nov)'], ['0', 'In the month (Dec rent due in Dec)']] },
+      { name: 'default_due_day', label: 'Default due day', type: 'number', step: 1, hint: 'With advance rent: day of the month before' }, { name: 'elec_rate', label: 'Electricity ₹ per unit', type: 'number' },
+      { name: 'auto_generate', label: 'Make bills automatically', type: 'select', options: [['1', 'Yes'], ['0', 'No, I will tap “Make bills”']] },
+      { name: 'bill_lead_days', label: 'Make bill this many days before due', type: 'number', step: 1 }] },
     { legend: 'Late fee', cols: true, fields: [
       { name: 'late_fee_type', label: 'Type', type: 'select', options: [['none', 'No late fee'], ['flat', 'Fixed amount once'], ['percent', '% of rent once'], ['per_day', 'Amount per day late']], full: true },
       { name: 'late_fee_amount', label: 'Amount (₹ or %)', type: 'number' }, { name: 'grace_days', label: 'Grace days after due', type: 'number', step: 1 },
       { name: 'late_fee_cap', label: 'Maximum late fee ₹ (0 = no limit)', type: 'number', full: true }] },
     { legend: 'App & receipts', fields: [{ name: 'app_link', label: 'Kiraya Android app download link', hint: 'Sent to new tenants with their PIN' }, { name: 'receipt_footer', label: 'Footer on bills & receipts' }] },
   ].map((f) => fieldHtml(f, s)).join('')}<button class="btn primary block">Save settings</button></form></div>`);
-  $('#stf').onsubmit = async (e) => { e.preventDefault(); try { const r = await api('/api/settings', { method: 'PUT', body: readForm(e.target) }); STATE.business = r.business_name; toast('Settings saved'); } catch (err) { fail(err); } };
+  $('#stf').onsubmit = async (e) => { e.preventDefault(); try { const r = await api('/api/settings', { method: 'PUT', body: readForm(e.target) }); STATE.business = r.business_name; STATE.advance = r.rent_in_advance !== '0'; STATE.dueDay = Number(r.default_due_day) || 25; toast('Settings saved'); } catch (err) { fail(err); } };
+}
+
+// ---------- staff & salaries ----------
+let STAFF_ALL = false;
+async function staffPage() {
+  setTop('Staff & salaries', { back: 'more', actions: isOwner() ? `<button id="sall">${STAFF_ALL ? 'Current only' : 'Show past'}</button>` : '' });
+  const list = await api('/api/staff' + (STAFF_ALL ? '?all=1' : ''));
+  const due = list.filter((x) => x.active).reduce((a, x) => a + Math.max(0, x.salary - x.paid_this_month), 0);
+  const total = list.filter((x) => x.active).reduce((a, x) => a + x.salary, 0);
+  view(`<div class="stats"><div class="stat"><div class="k">Monthly salaries</div><div class="v">${rs(total)}</div></div><div class="stat"><div class="k">Still to pay · ${monthName(thisMonth())}</div><div class="v ${due > 0 ? 'red' : 'green'}">${rs(due)}</div></div></div>
+    <div class="card" style="padding:4px 14px"><ul class="list">${list.map((x) => {
+      const st = !x.salary ? '' : x.paid_this_month >= x.salary ? 'paid' : x.paid_this_month > 0 ? 'partial' : 'due';
+      return `<li class="tap" onclick="go('member/${x.id}')"><div class="avatar">${esc(initials(x.name))}</div><div class="main"><div class="t">${esc(x.name)} ${x.active ? '' : pill('left')}${x.has_login ? ' <span class="pill">login</span>' : ''}</div>
+      <div class="s">${esc(x.job)}${x.pname ? ' · ' + esc(x.pname) : ''} · ${rs(x.salary)}/month</div></div>${x.active && st ? pill(st) : ''}</li>`; }).join('') ||
+      '<li class="empty">Add your guards, sweepers, manager and other staff to track their salaries. Give a login to anyone who should use the app.</li>'}</ul></div>
+    ${isOwner() ? '<button class="btn primary fab" id="adds">+ Add staff</button>' : ''}`);
+  $('#sall') && ($('#sall').onclick = () => { STAFF_ALL = !STAFF_ALL; route(); });
+  $('#adds') && ($('#adds').onclick = () => staffForm());
+}
+async function staffForm(x) {
+  const props = await api('/api/properties');
+  const perms = (x?.perms || '').split(',');
+  const v = x ? { ...x } : { job: 'Guard', pay_day: 1, joined: todayStr() };
+  for (const [p] of PERM_INFO) v['perm_' + p] = perms.includes(p);
+  formModal({
+    title: x ? `Edit ${x.name}` : 'Add staff', submit: x ? 'Save' : 'Add', values: v,
+    fields: [
+      { legend: 'Person', cols: true, fields: [{ name: 'name', label: 'Full name', req: true, full: true }, { name: 'phone', label: 'Mobile', type: 'tel', hint: 'Needed for an app login' },
+        { name: 'job', label: 'Work', type: 'select', options: JOBS.map((j) => [j, j]) }, { name: 'property_id', label: 'Building', type: 'select', options: [['', '— All —'], ...props.map((p) => [p.id, p.name])] },
+        { name: 'joined', label: 'Joined on', type: 'date' }] },
+      { legend: 'Salary', cols: true, fields: [{ name: 'salary', label: 'Monthly salary ₹', type: 'number' }, { name: 'pay_day', label: 'Paid on day', type: 'number', step: 1 }] },
+      { legend: 'If they get an app login, they can…', fields: PERM_INFO.map(([p, l]) => ({ name: 'perm_' + p, label: l, type: 'checkbox' })) },
+      { name: 'notes', label: 'Notes', type: 'textarea', ph: 'Address, ID, shift timings…' },
+    ],
+    onSubmit: async (d) => {
+      d.perms = PERM_INFO.map(([p]) => p).filter((p) => d['perm_' + p]);
+      if (x) { await api('/api/staff/' + x.id, { method: 'PUT', body: d }); closeModal(); toast('Saved'); route(); }
+      else { const r = await api('/api/staff', { body: d }); closeModal(); toast('Staff added'); go('member/' + r.id); }
+    },
+  });
+}
+async function memberPage(id) {
+  const x = await api('/api/staff/' + id);
+  setTop(x.name, { back: 'staff' });
+  const perms = (x.perms || '').split(',').filter(Boolean);
+  const left = Math.max(0, x.salary - x.paid_this_month);
+  view(`<div class="stats"><div class="stat hero"><div class="k">${esc(x.job)} · salary ${monthName(x.period)}</div><div class="v">${x.salary ? (left > 0 ? rs(left) + ' to pay' : 'Paid ✓') : 'No fixed salary'}</div>
+      <div class="k">${rs(x.paid_this_month)} paid of ${rs(x.salary)}</div></div></div>
+    <div class="actions" style="margin:-2px 0 14px">${x.active ? '<button class="btn primary" id="paysal">Pay salary</button>' : ''}${x.phone ? `<a class="btn" href="tel:+91${esc(x.phone)}">Call</a><a class="btn wa" target="_blank" href="https://wa.me/91${esc(x.phone)}">WhatsApp</a>` : ''}</div>
+    <div class="card"><dl class="kv"><dt>Mobile</dt><dd>${esc(x.phone) || '—'}</dd><dt>Work</dt><dd>${esc(x.job)}</dd><dt>Building</dt><dd>${esc(x.pname || 'All')}</dd>
+      <dt>Salary</dt><dd>${rs(x.salary)} / month, paid on ${x.pay_day}</dd><dt>Joined</dt><dd>${niceDate(x.joined) || '—'}</dd>${x.left_on ? `<dt>Left</dt><dd>${niceDate(x.left_on)}</dd>` : ''}
+      ${isOwner() ? `<dt>App login</dt><dd>${x.has_login ? 'Yes' : 'No'}</dd><dt>Can do</dt><dd>${perms.length ? perms.map((p) => esc(p)).join(', ') : 'Nothing'}</dd>` : ''}${x.notes ? `<dt>Notes</dt><dd>${esc(x.notes)}</dd>` : ''}</dl>
+      ${isOwner() ? `<div class="actions"><button class="btn" id="eds">Edit</button>${x.active ? `<button class="btn" id="pin">${x.has_login ? 'New login PIN' : 'Give app login'}</button>${x.has_login ? '<button class="btn" id="nolog">Remove login</button>' : ''}<button class="btn danger" id="leave">Left the job</button>` : '<button class="btn" id="rejoin">Rejoined</button>'}</div>` : ''}</div>
+    <div class="card"><h2>Salary paid</h2><ul class="list">${x.salaries.map((e) => `<li><div class="main"><div class="t">${rs(e.amount)} · ${monthName(e.period)}</div><div class="s">${niceDate(e.date)} · ${esc(e.note.split(' — ')[1] || '')}${e.created_by ? ' · by ' + esc(e.created_by) : ''}</div></div></li>`).join('') || '<li class="muted">Nothing paid yet</li>'}</ul></div>`);
+  $('#paysal') && ($('#paysal').onclick = () => formModal({ title: `Pay ${x.name}`, submit: 'Save payment', values: { period: x.period, kind: 'salary', amount: left || x.salary, date: todayStr(), method: 'cash' },
+    fields: [{ name: 'period', label: 'For month', type: 'month' }, { name: 'kind', label: 'Type', type: 'select', options: [['salary', 'Salary'], ['advance', 'Advance'], ['bonus', 'Bonus / extra']] },
+      { name: 'amount', label: 'Amount ₹', type: 'number', req: true }, { name: 'date', label: 'Paid on', type: 'date' },
+      { name: 'method', label: 'Mode', type: 'select', options: [['cash', 'Cash'], ['UPI', 'UPI'], ['bank', 'Bank transfer']] }, { name: 'note', label: 'Note (optional)' }],
+    onSubmit: async (d) => { await api(`/api/staff/${x.id}/salary`, { body: d }); closeModal(); toast('Salary saved (also added to expenses)'); route(); } }));
+  $('#eds') && ($('#eds').onclick = () => staffForm(x));
+  $('#pin') && ($('#pin').onclick = async () => {
+    if (!perms.length && !(await confirmBox('This person has no permissions ticked yet, so the app will show them nothing. Give a login anyway?', 'Yes'))) return;
+    try { const r = await api(`/api/staff/${x.id}/pin`, { method: 'POST' }); showLogin(x.name, x.phone, r.pin, 'staff', () => route()); } catch (e) { fail(e); }
+  });
+  $('#nolog') && ($('#nolog').onclick = async () => { if (await confirmBox(`Remove ${x.name}'s app login?`, 'Remove')) { await api(`/api/staff/${x.id}/login`, { method: 'DELETE' }); route(); } });
+  $('#leave') && ($('#leave').onclick = () => formModal({ title: `${x.name} left the job`, submit: 'Save', values: { left_on: todayStr() }, extra: '<p class="hint">Their app login is removed. Salary history is kept.</p>',
+    fields: [{ name: 'left_on', label: 'Last day', type: 'date' }], onSubmit: async (d) => { await api(`/api/staff/${x.id}/leave`, { body: d }); closeModal(); go('staff'); } }));
+  $('#rejoin') && ($('#rejoin').onclick = async () => { await api(`/api/staff/${x.id}/rejoin`, { method: 'POST' }); route(); });
+}
+
+// ---------- Google Drive backup ----------
+let GD_POLL = null;
+async function backupPage() {
+  setTop('Google Drive backup', { back: 'more' });
+  clearInterval(GD_POLL);
+  const g = await api('/api/gdrive');
+  const when = (iso) => iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Never';
+  const steps = `<ol style="padding-left:20px;line-height:1.7;margin:0 0 12px;font-size:14.5px">
+    <li>On a computer, open <b>console.cloud.google.com</b> with your Google account and create a project named <b>Kiraya</b>.</li>
+    <li>Search for <b>Google Drive API</b> and click <b>Enable</b>.</li>
+    <li>Open <b>Google Auth Platform → Branding</b> (OAuth consent screen): app name Kiraya, your email, audience <b>External</b>. Then go to <b>Audience</b> and press <b>Publish app</b>. If you skip publishing, Google signs Kiraya out every 7 days.</li>
+    <li>Open <b>Clients → Create client</b>, type <b>TVs and Limited Input devices</b>, name Kiraya.</li>
+    <li>Copy the <b>Client ID</b> and <b>Client secret</b> into the boxes below.</li></ol>`;
+  const configForm = (open) => `<details ${open ? 'open' : ''}><summary style="cursor:pointer;font-weight:600;margin-bottom:10px">${g.has_client ? 'Google app keys (saved)' : 'Step 1 — Google app keys (one time)'}</summary>${steps}
+    <form id="gcf">${fieldHtml({ name: 'client_id', label: 'Client ID' }, { client_id: g.client_id })}${fieldHtml({ name: 'client_secret', label: 'Client secret', type: 'password', ph: g.has_client ? 'Saved — leave blank to keep' : '' }, {})}
+    <button class="btn primary">Save keys</button></form></details>`;
+  view(`
+    <div class="card"><h2>Status ${g.connected ? pill('connected') : pill('not connected')}</h2>
+      <dl class="kv"><dt>Last backup</dt><dd>${when(g.last_backup)}</dd><dt>Schedule</dt><dd>${g.connected ? (g.auto === 'off' ? 'Off' : g.auto === 'weekly' ? 'Every Sunday 2:30 am' : 'Every night 2:30 am') : '—'}</dd><dt>Keeps</dt><dd>Last ${esc(g.keep)} backups</dd></dl>
+      ${g.last_error ? `<p class="red" style="font-size:14px">${esc(g.last_error)}</p>` : ''}
+      <p class="hint">Each backup is a .zip with all tenants, bills, payments, expenses and repair photos, saved in a <b>Kiraya Backups</b> folder in your Google Drive. Kiraya can only see the files it puts there.</p>
+      ${g.connected ? `<div class="actions"><button class="btn primary" id="now">Back up now</button><button class="btn danger" id="disc">Disconnect</button></div>` : ''}</div>
+    ${g.connected ? `<div class="card"><h2>Schedule</h2><form id="sch"><div class="grid2">${fieldHtml({ name: 'auto', label: 'Back up', type: 'select', options: [['daily', 'Every night'], ['weekly', 'Every Sunday'], ['off', 'Only when I tap']] }, g)}${fieldHtml({ name: 'keep', label: 'Backups to keep', type: 'number', step: 1 }, g)}</div><button class="btn">Save</button></form></div>
+      <div class="card"><h2>Backups in Google Drive</h2><div id="files" class="muted">Loading…</div></div>
+      <div class="card">${configForm(false)}</div>`
+    : `<div class="card">${configForm(!g.has_client)}</div>
+      <div class="card"><h2>${g.has_client ? 'Step 2 — ' : ''}Connect Google Drive</h2>${g.has_client ? `<p class="hint" style="margin-top:0">Kiraya shows a short code. Open <b>google.com/device</b> on any phone or computer, enter the code and allow access.</p><button class="btn primary" id="conn">Connect Google Drive</button><div id="pair"></div>` : '<p class="muted">Save the Google app keys first.</p>'}</div>`}`);
+
+  $('#gcf').onsubmit = async (e) => { e.preventDefault(); try { await api('/api/gdrive/config', { method: 'PUT', body: readForm(e.target) }); toast('Keys saved'); route(); } catch (err) { fail(err); } };
+  $('#sch') && ($('#sch').onsubmit = async (e) => { e.preventDefault(); try { await api('/api/gdrive/config', { method: 'PUT', body: readForm(e.target) }); toast('Saved'); route(); } catch (err) { fail(err); } });
+  $('#now') && ($('#now').onclick = async (e) => {
+    e.target.disabled = true; e.target.textContent = 'Backing up…';
+    try { const r = await api('/api/gdrive/backup', { method: 'POST' }); toast(`Backed up (${(r.size / 1024 / 1024).toFixed(1)} MB)`); } catch (err) { fail(err); }
+    route();
+  });
+  $('#disc') && ($('#disc').onclick = async () => { if (await confirmBox('Stop backing up to Google Drive? Backups already in Drive stay there.', 'Disconnect')) { await api('/api/gdrive', { method: 'DELETE' }); route(); } });
+  $('#conn') && ($('#conn').onclick = async (e) => {
+    e.target.disabled = true;
+    try {
+      const p = await api('/api/gdrive/connect', { method: 'POST' });
+      $('#pair').innerHTML = `<div style="text-align:center;margin-top:14px"><div class="hint">Your code</div>
+        <div style="font-size:32px;font-weight:800;letter-spacing:4px;margin:4px 0 10px">${esc(p.user_code)}</div>
+        <div class="actions" style="justify-content:center"><button class="btn" id="cpc">Copy code</button><a class="btn primary" target="_blank" href="${esc(p.verification_url)}">Open google.com/device</a></div>
+        <p class="hint">Waiting for you to allow access… this page updates by itself.</p></div>`;
+      $('#cpc').onclick = () => { navigator.clipboard?.writeText(p.user_code); toast('Code copied'); };
+      GD_POLL = setInterval(async () => {
+        if (location.hash !== '#backup') return clearInterval(GD_POLL);
+        const st = await api('/api/gdrive').catch(() => null); if (!st) return;
+        if (st.connected) { clearInterval(GD_POLL); toast('Google Drive connected — first backup started'); setTimeout(route, 2500); }
+        else if (st.pairing.state === 'error') { clearInterval(GD_POLL); fail(new Error(st.pairing.message)); route(); }
+      }, 3000);
+    } catch (err) { fail(err); e.target.disabled = false; }
+  });
+  if (g.connected) {
+    try {
+      const files = await api('/api/gdrive/files');
+      $('#files').outerHTML = `<ul class="list">${files.map((f) => `<li><div class="main"><div class="t">${when(f.createdTime)}</div><div class="s">${(Number(f.size || 0) / 1024 / 1024).toFixed(2)} MB</div></div>
+        <button class="btn small" data-restore="${esc(f.id)}" data-when="${esc(when(f.createdTime))}">Restore</button></li>`).join('') || '<li class="muted">No backups yet</li>'}</ul>`;
+      $$('[data-restore]').forEach((b) => (b.onclick = async () => {
+        if (!(await confirmBox(`Replace ALL current Kiraya data with the backup from ${b.dataset.when}? Anything entered after that will be lost. (A copy of the current data is kept on the server.)`, 'Restore'))) return;
+        try {
+          await api('/api/gdrive/restore', { body: { id: b.dataset.restore } });
+          view('<div class="empty">Restoring… Kiraya is restarting. This takes about 20 seconds.</div>');
+          setTimeout(() => location.reload(), 20000);
+        } catch (err) { fail(err); }
+      }));
+    } catch (err) { $('#files').textContent = err.message; }
+  }
 }
 
 // ================= TENANT =================
@@ -566,8 +739,8 @@ async function myHome() {
       <p style="text-align:center;margin:4px 0">UPI ID: <b>${esc(m.business.upi_id)}</b> <button class="btn small" id="cpupi">Copy</button></p>
       <button class="btn block" id="paid" style="margin-top:10px">I've paid — tell owner</button></div>` : ''}
     ${pending.length ? `<div class="card"><h2>Waiting for owner to confirm</h2><ul class="list">${pending.map((p) => `<li><div class="main"><div class="t">${rs(p.amount)}</div><div class="s">UTR ${esc(p.ref)} · ${niceDate(p.date)}</div></div>${pill('pending')}</li>`).join('')}</ul></div>` : ''}
-    ${last ? `<div class="card"><h2>${monthName(last.period)} bill ${pill(last.status)}</h2><dl class="kv"><dt>Rent</dt><dd>${rs(last.rent)}</dd>
-      ${last.elec_rate ? `<dt>Electricity (${last.elec_curr == null ? 'reading pending' : last.elec_units + ' units'})</dt><dd>${rs(last.elec_amount)}</dd>` : ''}${last.water ? `<dt>Water</dt><dd>${rs(last.water)}</dd>` : ''}
+    ${last ? `<div class="card"><h2>${monthName(last.period)} bill ${pill(last.status)}</h2><dl class="kv"><dt>Rent for ${monthName(last.period)}</dt><dd>${rs(last.rent)}</dd>
+      ${last.elec_rate ? `<dt>Electricity used in ${monthName(last.usage_period)} (${last.elec_curr == null ? 'reading pending' : last.elec_units + ' units'})</dt><dd>${rs(last.elec_amount)}</dd>` : ''}${last.water ? `<dt>Water</dt><dd>${rs(last.water)}</dd>` : ''}
       ${last.maintenance ? `<dt>Maintenance</dt><dd>${rs(last.maintenance)}</dd>` : ''}${last.other ? `<dt>${esc(last.other_note || 'Other')}</dt><dd>${rs(last.other)}</dd>` : ''}${last.late_fee ? `<dt>Late fee</dt><dd class="red">${rs(last.late_fee)}</dd>` : ''}
       <dt><b>Total</b></dt><dd><b>${rs(last.total)}</b></dd></dl><div class="actions"><a class="btn small" target="_blank" href="/api/bills/${last.id}/pdf">Download bill</a></div></div>` : ''}
     <div class="card"><h2>Owner</h2><div class="row"><div class="grow" style="flex:1">${esc(m.business.owner_name)}</div>
@@ -601,7 +774,7 @@ async function myRepairs() {
 async function myAccount() {
   const m = await loadMy(); const t = m.tenant; setTop('My account');
   view(`<div class="card"><dl class="kv"><dt>Name</dt><dd>${esc(t.name)}</dd><dt>Mobile</dt><dd>${esc(t.phone)}</dd><dt>Unit</dt><dd>${esc(t.unit_label)}</dd><dt>Moved in</dt><dd>${niceDate(t.move_in) || '—'}</dd>
-    <dt>Rent</dt><dd>${rs(t.rent)} / month, due on ${t.due_day}</dd><dt>Security deposit</dt><dd>${rs(t.deposit)} (paid ${rs(t.deposit_paid)})</dd>
+    <dt>Rent</dt><dd>${rs(t.rent)} / month, ${dueText(t.due_day || m.business.default_due_day, m.business.rent_in_advance)}</dd><dt>Security deposit</dt><dd>${rs(t.deposit)} (paid ${rs(t.deposit_paid)})</dd>
     <dt>Agreement</dt><dd>${niceDate(t.agreement_start) || '—'} → ${niceDate(t.agreement_end) || '—'}</dd></dl></div>
     <div class="card"><div class="actions"><button class="btn" id="pw">Change PIN</button><button class="btn danger" id="lo">Log out</button></div></div>`);
   $('#pw').onclick = changePassword; $('#lo').onclick = logout;

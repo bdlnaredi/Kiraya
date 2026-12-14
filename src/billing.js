@@ -17,6 +17,21 @@ function addMonths(date, n) {
   const dim = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate();
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(Math.min(d, dim))}`;
 }
+function shiftPeriod(p, n) { const [y, m] = p.split('-').map(Number); const d = new Date(y, m - 1 + n, 1); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}`; }
+const prevPeriod = (p) => shiftPeriod(p, -1);
+const nextPeriod = (p) => shiftPeriod(p, 1);
+const isAdvance = (s) => (s || getSettings()).rent_in_advance !== '0';
+/** Month whose electricity a bill charges: the month before when rent is paid in advance. */
+const usagePeriod = (period, s) => (isAdvance(s) ? prevPeriod(period) : period);
+/** Due date of a tenant's bill. Advance: day N of the month BEFORE the bill's month (Dec rent due 25 Nov). */
+function dueDateFor(t, period, s) {
+  const adv = isAdvance(s);
+  const day = Number(t.due_day) || Number(s.default_due_day) || (adv ? 25 : 5);
+  const dp = adv ? prevPeriod(period) : period;
+  let due = `${dp}-${pad(Math.min(day, daysInMonth(dp)))}`;
+  if (t.move_in && due < t.move_in) due = t.move_in; // first bill can't be due before they move in
+  return due;
+}
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
 function recalcBill(id) {
@@ -42,8 +57,9 @@ function applyHike(t, period) {
   return rent;
 }
 
-/** Create bills for every active tenant for a period (YYYY-MM). Safe to run many times. */
-function generateBills(period = currentPeriod()) {
+/** Create bills for every active tenant for a period (YYYY-MM). Safe to run many times.
+ *  With onlyDueSoon, a tenant's bill is made only once its due date is within bill_lead_days. */
+function generateBills(period = currentPeriod(), { onlyDueSoon = false } = {}) {
   const s = getSettings();
   const lastDay = `${period}-${pad(daysInMonth(period))}`;
   const tenants = db.prepare(`SELECT * FROM tenants WHERE active = 1 AND (move_in IS NULL OR move_in <= ?)`).all(lastDay);
@@ -54,16 +70,21 @@ function generateBills(period = currentPeriod()) {
   const tx = db.transaction(() => {
     for (const t of tenants) {
       if (exists.get(t.id, period)) continue;
+      const due = dueDateFor(t, period, s);
+      if (onlyDueSoon) {
+        const lead = Number(s.bill_lead_days || 7);
+        const makeFrom = new Date(due); makeFrom.setDate(makeFrom.getDate() - lead);
+        if (new Date(today()) < makeFrom) continue;
+      }
       let rent = applyHike(t, period);
       // First month pro-rata if they moved in mid-month
       if (t.move_in && t.move_in.slice(0, 7) === period) {
         const day = Number(t.move_in.slice(8, 10));
         if (day > 1) { const dim = daysInMonth(period); rent = Math.round(rent * (dim - day + 1) / dim); }
       }
-      const dueDay = Math.min(Number(t.due_day || s.default_due_day || 5), daysInMonth(period));
       const rate = t.elec_rate != null && t.elec_rate !== '' ? t.elec_rate : Number(s.elec_rate || 0);
       const info = ins.run(t.id, period, rent, t.elec_metered ? t.last_reading : null, t.elec_metered ? rate : 0,
-        t.water_charge || 0, t.maintenance_charge || 0, `${period}-${pad(dueDay)}`);
+        t.water_charge || 0, t.maintenance_charge || 0, due);
       recalcBill(info.lastInsertRowid);
       created++;
     }
@@ -95,8 +116,9 @@ function tenantLedger(tenantId) {
   const payments = db.prepare("SELECT * FROM payments WHERE tenant_id = ? AND status = 'confirmed' ORDER BY date, id").all(tenantId);
   const paid = payments.reduce((a, p) => a + p.amount, 0);
   let pool = paid - (t.opening_balance || 0);
-  const td = today();
+  const td = today(); const st = getSettings();
   for (const b of bills) {
+    b.usage_period = usagePeriod(b.period, st);
     const covered = Math.max(0, Math.min(b.total, pool));
     pool -= covered;
     b.paid_amount = r2(covered);
@@ -139,4 +161,4 @@ function applyLateFees() {
   return changed;
 }
 
-module.exports = { today, currentPeriod, generateBills, setReading, recalcBill, tenantLedger, applyLateFees, r2, addMonths };
+module.exports = { prevPeriod, nextPeriod, isAdvance, usagePeriod, dueDateFor, today, currentPeriod, generateBills, setReading, recalcBill, tenantLedger, applyLateFees, r2, addMonths };

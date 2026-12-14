@@ -5,6 +5,31 @@ const fs = require('fs');
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
 fs.mkdirSync(path.join(DATA_DIR, 'uploads'), { recursive: true });
 
+// A restore staged from Google Drive is applied here, before the database is opened.
+(function applyPendingRestore() {
+  const zipPath = path.join(DATA_DIR, 'restore-pending.zip');
+  if (!fs.existsSync(zipPath)) return;
+  try {
+    const AdmZip = require('adm-zip');
+    const zip = new AdmZip(zipPath);
+    const dbFile = path.join(DATA_DIR, 'kiraya.db');
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    if (fs.existsSync(dbFile)) fs.renameSync(dbFile, path.join(DATA_DIR, `before-restore-${stamp}.db`));
+    for (const ext of ['-wal', '-shm']) if (fs.existsSync(dbFile + ext)) fs.unlinkSync(dbFile + ext);
+    fs.writeFileSync(dbFile, zip.getEntry('kiraya.db').getData());
+    for (const e of zip.getEntries()) {
+      if (e.isDirectory || !e.entryName.startsWith('uploads/')) continue;
+      const name = path.basename(e.entryName);
+      fs.writeFileSync(path.join(DATA_DIR, 'uploads', name), e.getData());
+    }
+    console.log('[kiraya] restored backup from Google Drive');
+  } catch (e) {
+    console.error('[kiraya] restore failed, keeping current data', e);
+  } finally {
+    fs.renameSync(zipPath, path.join(DATA_DIR, `restore-done-${Date.now()}.zip`));
+  }
+})();
+
 const db = new Database(path.join(DATA_DIR, 'kiraya.db'));
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
@@ -14,11 +39,12 @@ CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
 
 CREATE TABLE IF NOT EXISTS users (
   id INTEGER PRIMARY KEY,
-  role TEXT NOT NULL CHECK (role IN ('owner','tenant')),
+  role TEXT NOT NULL CHECK (role IN ('owner','tenant','staff')),
   name TEXT NOT NULL,
   phone TEXT NOT NULL UNIQUE,
   pass_hash TEXT NOT NULL,
   tenant_id INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  staff_id INTEGER REFERENCES staff(id) ON DELETE CASCADE,
   created_at TEXT DEFAULT (datetime('now','localtime'))
 );
 
@@ -58,7 +84,7 @@ CREATE TABLE IF NOT EXISTS tenants (
   rent_revised_on TEXT,
   hike_pct REAL DEFAULT 0,
   hike_months INTEGER DEFAULT 12,
-  due_day INTEGER DEFAULT 5,
+  due_day INTEGER DEFAULT 0,
   water_charge REAL DEFAULT 0,
   maintenance_charge REAL DEFAULT 0,
   elec_metered INTEGER DEFAULT 1,
@@ -135,6 +161,22 @@ CREATE TABLE IF NOT EXISTS tickets (
   resolved_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS staff (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  phone TEXT DEFAULT '',
+  job TEXT DEFAULT 'Guard',
+  salary REAL DEFAULT 0,
+  pay_day INTEGER DEFAULT 1,
+  property_id INTEGER REFERENCES properties(id) ON DELETE SET NULL,
+  joined TEXT,
+  left_on TEXT,
+  active INTEGER DEFAULT 1,
+  perms TEXT DEFAULT '',
+  notes TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
 CREATE TABLE IF NOT EXISTS ticket_comments (
   id INTEGER PRIMARY KEY,
   ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
@@ -146,13 +188,44 @@ CREATE TABLE IF NOT EXISTS ticket_comments (
 );
 `);
 
+// ---------- upgrades for databases made by older versions ----------
+function addColumn(table, col, def) {
+  if (!db.prepare(`PRAGMA table_info(${table})`).all().some((c) => c.name === col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+}
+if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get().sql.includes("'staff'")) {
+  db.pragma('foreign_keys = OFF');
+  db.exec(`BEGIN;
+    CREATE TABLE users_new (id INTEGER PRIMARY KEY, role TEXT NOT NULL CHECK (role IN ('owner','tenant','staff')), name TEXT NOT NULL,
+      phone TEXT NOT NULL UNIQUE, pass_hash TEXT NOT NULL, tenant_id INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+      staff_id INTEGER REFERENCES staff(id) ON DELETE CASCADE, created_at TEXT DEFAULT (datetime('now','localtime')));
+    INSERT INTO users_new (id, role, name, phone, pass_hash, tenant_id, created_at) SELECT id, role, name, phone, pass_hash, tenant_id, created_at FROM users;
+    DROP TABLE users; ALTER TABLE users_new RENAME TO users; COMMIT;`);
+  db.pragma('foreign_keys = ON');
+}
+addColumn('expenses', 'staff_id', 'INTEGER REFERENCES staff(id) ON DELETE SET NULL');
+addColumn('expenses', 'period', 'TEXT');
+addColumn('expenses', 'created_by', "TEXT DEFAULT ''");
+addColumn('payments', 'received_by', "TEXT DEFAULT ''");
+
+const PERMS = ['rent', 'tenants', 'repairs', 'salary', 'expenses'];
+
 const DEFAULT_SETTINGS = {
   business_name: 'My Rentals',
   owner_name: '',
   owner_phone: '',
   upi_id: '',
   upi_name: '',
-  default_due_day: '5',
+  rent_in_advance: '1', // 1 = a month's bill is due BEFORE that month starts
+  default_due_day: '25',
+  bill_lead_days: '7',
+  gdrive_client_id: '',
+  gdrive_client_secret: '',
+  gdrive_refresh_token: '',
+  gdrive_folder_id: '',
+  gdrive_auto: 'daily', // daily | weekly | off
+  gdrive_keep: '30',
+  gdrive_last_backup: '',
+  gdrive_last_error: '',
   elec_rate: '8',
   late_fee_type: 'flat', // flat | percent | per_day | none
   late_fee_amount: '200',
@@ -174,4 +247,4 @@ function setSettings(obj) {
   tx(obj);
 }
 
-module.exports = { db, DATA_DIR, getSettings, setSettings };
+module.exports = { db, DATA_DIR, getSettings, setSettings, PERMS };
