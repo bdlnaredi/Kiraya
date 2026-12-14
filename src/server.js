@@ -1,0 +1,502 @@
+const express = require('express');
+const cookieParser = require('cookie-parser');
+const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+const path = require('path');
+const fs = require('fs');
+const cron = require('node-cron');
+const QRCode = require('qrcode');
+const { db, DATA_DIR, getSettings, setSettings } = require('./db');
+const B = require('./billing');
+const { billPdf, receiptPdf, upiLink, money } = require('./pdf');
+
+const app = express();
+app.set('trust proxy', true);
+app.use(express.json({ limit: '12mb' }));
+app.use(cookieParser());
+app.use(express.static(path.join(__dirname, '..', 'public')));
+
+const UPLOADS = path.join(DATA_DIR, 'uploads');
+const wrap = (fn) => (req, res) => Promise.resolve(fn(req, res)).catch((e) => res.status(400).json({ error: e.message }));
+const num = (v, d = 0) => (v === '' || v == null || isNaN(Number(v)) ? d : Number(v));
+const str = (v) => (v == null ? '' : String(v).trim());
+const date = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : null);
+const normPhone = (p) => str(p).replace(/\D/g, '').slice(-10);
+
+// ---------- auth ----------
+function currentUser(req) {
+  const tok = req.cookies.kiraya;
+  if (!tok) return null;
+  return db.prepare('SELECT u.id, u.role, u.name, u.phone, u.tenant_id FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?').get(tok) || null;
+}
+const auth = (role) => (req, res, next) => {
+  const u = currentUser(req);
+  if (!u) return res.status(401).json({ error: 'Please log in' });
+  if (role && u.role !== role) return res.status(403).json({ error: 'Not allowed' });
+  req.user = u; next();
+};
+const owner = auth('owner');
+const anyUser = auth();
+function startSession(res, userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  db.prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)').run(token, userId);
+  res.cookie('kiraya', token, { httpOnly: true, sameSite: 'lax', maxAge: 1000 * 60 * 60 * 24 * 180 });
+}
+const attempts = new Map();
+function rateLimit(req) {
+  const k = req.ip; const now = Date.now();
+  const a = (attempts.get(k) || []).filter((t) => now - t < 15 * 60 * 1000);
+  if (a.length >= 10) throw new Error('Too many attempts. Try again in 15 minutes.');
+  a.push(now); attempts.set(k, a);
+}
+const ownerExists = () => !!db.prepare("SELECT 1 FROM users WHERE role = 'owner'").get();
+
+app.get('/api/status', (req, res) => {
+  const s = getSettings();
+  res.json({ setup_needed: !ownerExists(), user: currentUser(req), business_name: s.business_name });
+});
+
+app.post('/api/setup', wrap((req, res) => {
+  if (ownerExists()) throw new Error('Already set up');
+  const { business_name, name, phone, password, upi_id, upi_name } = req.body;
+  if (!str(name) || normPhone(phone).length !== 10 || str(password).length < 6) throw new Error('Name, 10-digit phone and a password of at least 6 characters are needed');
+  const id = db.prepare("INSERT INTO users (role, name, phone, pass_hash) VALUES ('owner', ?, ?, ?)")
+    .run(str(name), normPhone(phone), bcrypt.hashSync(password, 10)).lastInsertRowid;
+  setSettings({ business_name: str(business_name) || 'My Rentals', owner_name: str(name), owner_phone: normPhone(phone), upi_id: str(upi_id), upi_name: str(upi_name) || str(name) });
+  startSession(res, id);
+  res.json({ ok: true });
+}));
+
+app.post('/api/login', wrap((req, res) => {
+  rateLimit(req);
+  const u = db.prepare('SELECT * FROM users WHERE phone = ?').get(normPhone(req.body.phone));
+  if (!u || !bcrypt.compareSync(str(req.body.password), u.pass_hash)) throw new Error('Wrong phone number or password/PIN');
+  if (u.role === 'tenant') {
+    const t = db.prepare('SELECT active FROM tenants WHERE id = ?').get(u.tenant_id);
+    if (!t || !t.active) throw new Error('This tenant account is closed');
+  }
+  startSession(res, u.id);
+  res.json({ ok: true, role: u.role });
+}));
+
+app.post('/api/logout', (req, res) => {
+  if (req.cookies.kiraya) db.prepare('DELETE FROM sessions WHERE token = ?').run(req.cookies.kiraya);
+  res.clearCookie('kiraya'); res.json({ ok: true });
+});
+
+app.post('/api/password', anyUser, wrap((req, res) => {
+  const u = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (!bcrypt.compareSync(str(req.body.old), u.pass_hash)) throw new Error('Current password/PIN is wrong');
+  if (str(req.body.new).length < 4) throw new Error('New password/PIN must be at least 4 characters');
+  db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(bcrypt.hashSync(str(req.body.new), 10), u.id);
+  res.json({ ok: true });
+}));
+
+// ---------- helpers ----------
+function unitLabel(unitId) {
+  if (!unitId) return '';
+  const r = db.prepare('SELECT u.name, p.name AS pname FROM units u JOIN properties p ON p.id = u.property_id WHERE u.id = ?').get(unitId);
+  return r ? `${r.pname} - ${r.name}` : '';
+}
+function tenantSummary(t) {
+  const L = B.tenantLedger(t.id);
+  const overdue = L.bills.filter((b) => b.status === 'overdue').reduce((a, b) => a + b.balance, 0);
+  return { ...t, unit_label: unitLabel(t.unit_id), balance: L.balance, overdue: B.r2(overdue) };
+}
+function reminderFor(t) {
+  const s = getSettings(); const L = B.tenantLedger(t.id);
+  const last = L.bills[L.bills.length - 1];
+  const lines = [`Namaste ${t.name},`];
+  if (last) lines.push(`Your bill for ${last.period} is ${money(last.total)} (due ${last.due_date}).`);
+  lines.push(`Total amount due: ${money(L.balance)}.`);
+  if (s.upi_id) lines.push(`Pay by UPI to ${s.upi_id}.`);
+  if (s.public_url) lines.push(`View bill & pay: ${s.public_url.replace(/\/$/, '')}`);
+  lines.push(`- ${s.business_name}`);
+  const text = lines.join('\n');
+  const ph = '91' + normPhone(t.phone);
+  return { text, balance: L.balance, whatsapp: `https://wa.me/${ph}?text=${encodeURIComponent(text)}`, sms: `sms:+${ph}?body=${encodeURIComponent(text)}` };
+}
+function saveImage(dataUrl) {
+  if (!dataUrl) return null;
+  const m = /^data:image\/(jpeg|png|webp);base64,(.+)$/.exec(dataUrl);
+  if (!m) throw new Error('Photo must be an image');
+  const name = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${m[1] === 'jpeg' ? 'jpg' : m[1]}`;
+  fs.writeFileSync(path.join(UPLOADS, name), Buffer.from(m[2], 'base64'));
+  return name;
+}
+function canSeeTenant(req, tenantId) { return req.user.role === 'owner' || req.user.tenant_id === tenantId; }
+
+// ---------- settings ----------
+app.get('/api/settings', owner, (req, res) => res.json(getSettings()));
+app.put('/api/settings', owner, wrap((req, res) => { setSettings(req.body); res.json(getSettings()); }));
+
+// ---------- dashboard ----------
+app.get('/api/dashboard', owner, (req, res) => {
+  const period = B.currentPeriod(); const td = B.today();
+  const tenants = db.prepare('SELECT * FROM tenants WHERE active = 1').all().map(tenantSummary);
+  const billed = db.prepare('SELECT COALESCE(SUM(b.total),0) s FROM bills b WHERE period = ?').get(period).s;
+  const collected = db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE status='confirmed' AND substr(date,1,7) = ?").get(period).s;
+  const expenses = db.prepare('SELECT COALESCE(SUM(amount),0) s FROM expenses WHERE substr(date,1,7) = ?').get(period).s;
+  const in30 = B.addMonths(td, 1);
+  res.json({
+    period,
+    billed, collected, expenses,
+    outstanding: B.r2(tenants.reduce((a, t) => a + Math.max(0, t.balance), 0)),
+    overdue: tenants.filter((t) => t.overdue > 0).sort((a, b) => b.overdue - a.overdue),
+    tenant_count: tenants.length,
+    pending_payments: db.prepare("SELECT p.*, t.name FROM payments p JOIN tenants t ON t.id = p.tenant_id WHERE p.status='pending' ORDER BY p.created_at").all(),
+    open_tickets: db.prepare("SELECT k.*, t.name AS tenant_name FROM tickets k LEFT JOIN tenants t ON t.id = k.tenant_id WHERE k.status IN ('open','in_progress') ORDER BY CASE k.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, k.created_at").all()
+      .map((k) => ({ ...k, unit_label: unitLabel(k.unit_id) })),
+    expiring: tenants.filter((t) => t.agreement_end && t.agreement_end <= in30).map((t) => ({ id: t.id, name: t.name, unit_label: t.unit_label, agreement_end: t.agreement_end })),
+    vacant: db.prepare('SELECT u.*, p.name AS pname FROM units u JOIN properties p ON p.id=u.property_id WHERE u.id NOT IN (SELECT unit_id FROM tenants WHERE active=1 AND unit_id IS NOT NULL)').all(),
+    readings_pending: db.prepare('SELECT COUNT(*) c FROM bills WHERE period = ? AND elec_rate > 0 AND elec_curr IS NULL').get(period).c,
+    bills_generated: !!db.prepare('SELECT 1 FROM bills WHERE period = ?').get(period),
+  });
+});
+
+// ---------- properties & units ----------
+app.get('/api/properties', owner, (req, res) => {
+  const props = db.prepare('SELECT * FROM properties ORDER BY name').all();
+  const units = db.prepare(`SELECT u.*, t.id AS tenant_id, t.name AS tenant_name FROM units u
+    LEFT JOIN tenants t ON t.unit_id = u.id AND t.active = 1 ORDER BY u.name`).all();
+  res.json(props.map((p) => ({ ...p, units: units.filter((u) => u.property_id === p.id) })));
+});
+app.post('/api/properties', owner, wrap((req, res) => {
+  if (!str(req.body.name)) throw new Error('Name is required');
+  res.json({ id: db.prepare('INSERT INTO properties (name, address) VALUES (?, ?)').run(str(req.body.name), str(req.body.address)).lastInsertRowid });
+}));
+app.put('/api/properties/:id', owner, wrap((req, res) => {
+  db.prepare('UPDATE properties SET name = ?, address = ? WHERE id = ?').run(str(req.body.name), str(req.body.address), req.params.id); res.json({ ok: true });
+}));
+app.delete('/api/properties/:id', owner, wrap((req, res) => {
+  const busy = db.prepare('SELECT 1 FROM tenants t JOIN units u ON u.id=t.unit_id WHERE u.property_id=? AND t.active=1').get(req.params.id);
+  if (busy) throw new Error('Move out the tenants in this property first');
+  db.prepare('DELETE FROM properties WHERE id = ?').run(req.params.id); res.json({ ok: true });
+}));
+app.post('/api/units', owner, wrap((req, res) => {
+  const b = req.body; if (!str(b.name) || !b.property_id) throw new Error('Unit name and property are required');
+  res.json({ id: db.prepare('INSERT INTO units (property_id, name, rent, deposit, notes) VALUES (?,?,?,?,?)').run(b.property_id, str(b.name), num(b.rent), num(b.deposit), str(b.notes)).lastInsertRowid });
+}));
+app.put('/api/units/:id', owner, wrap((req, res) => {
+  const b = req.body;
+  db.prepare('UPDATE units SET name=?, rent=?, deposit=?, notes=? WHERE id=?').run(str(b.name), num(b.rent), num(b.deposit), str(b.notes), req.params.id); res.json({ ok: true });
+}));
+app.delete('/api/units/:id', owner, wrap((req, res) => {
+  if (db.prepare('SELECT 1 FROM tenants WHERE unit_id=? AND active=1').get(req.params.id)) throw new Error('A tenant is living in this unit');
+  db.prepare('DELETE FROM units WHERE id = ?').run(req.params.id); res.json({ ok: true });
+}));
+
+// ---------- tenants ----------
+const TENANT_FIELDS = ['unit_id', 'name', 'phone', 'email', 'id_proof', 'members', 'move_in', 'rent', 'hike_pct', 'hike_months', 'due_day',
+  'water_charge', 'maintenance_charge', 'elec_metered', 'elec_rate', 'last_reading', 'deposit', 'deposit_paid', 'agreement_start', 'agreement_end', 'opening_balance', 'notes'];
+function cleanTenant(b) {
+  const o = {};
+  for (const f of TENANT_FIELDS) {
+    if (!(f in b)) continue;
+    if (['name', 'email', 'id_proof', 'notes'].includes(f)) o[f] = str(b[f]);
+    else if (f === 'phone') o[f] = normPhone(b[f]);
+    else if (['move_in', 'agreement_start', 'agreement_end'].includes(f)) o[f] = date(b[f]);
+    else if (f === 'elec_rate') o[f] = b[f] === '' || b[f] == null ? null : num(b[f]);
+    else if (f === 'unit_id') o[f] = b[f] ? Number(b[f]) : null;
+    else if (f === 'elec_metered') o[f] = b[f] ? 1 : 0;
+    else o[f] = num(b[f]);
+  }
+  return o;
+}
+app.get('/api/tenants', owner, (req, res) => {
+  const all = req.query.all === '1';
+  res.json(db.prepare(`SELECT * FROM tenants ${all ? '' : 'WHERE active = 1'} ORDER BY active DESC, name`).all().map(tenantSummary));
+});
+app.get('/api/tenants/:id', owner, wrap((req, res) => {
+  const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(req.params.id);
+  if (!t) throw new Error('Tenant not found');
+  const L = B.tenantLedger(t.id);
+  res.json({
+    ...t, unit_label: unitLabel(t.unit_id), ledger: L,
+    all_payments: db.prepare('SELECT * FROM payments WHERE tenant_id = ? ORDER BY date DESC, id DESC').all(t.id),
+    tickets: db.prepare('SELECT * FROM tickets WHERE tenant_id = ? ORDER BY created_at DESC').all(t.id),
+    has_login: !!db.prepare('SELECT 1 FROM users WHERE tenant_id = ?').get(t.id),
+    reminder: reminderFor(t),
+  });
+}));
+app.post('/api/tenants', owner, wrap((req, res) => {
+  const o = cleanTenant(req.body);
+  if (!o.name || (o.phone || '').length !== 10) throw new Error('Name and 10-digit phone are required');
+  if (o.unit_id && db.prepare('SELECT 1 FROM tenants WHERE unit_id=? AND active=1').get(o.unit_id)) throw new Error('That unit already has a tenant');
+  if (db.prepare('SELECT 1 FROM users WHERE phone = ?').get(o.phone)) throw new Error('This phone number is already used by another login');
+  if (!o.rent && o.unit_id) o.rent = db.prepare('SELECT rent FROM units WHERE id=?').get(o.unit_id)?.rent || 0;
+  o.rent_revised_on = o.agreement_start || o.move_in || B.today();
+  const keys = Object.keys(o);
+  const pin = String(crypto.randomInt(1000, 10000));
+  const id = db.transaction(() => {
+    const tid = db.prepare(`INSERT INTO tenants (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map((k) => o[k])).lastInsertRowid;
+    db.prepare("INSERT INTO users (role, name, phone, pass_hash, tenant_id) VALUES ('tenant', ?, ?, ?, ?)").run(o.name, o.phone, bcrypt.hashSync(pin, 10), tid);
+    return tid;
+  })();
+  res.json({ id, pin });
+}));
+app.put('/api/tenants/:id', owner, wrap((req, res) => {
+  const o = cleanTenant(req.body); const id = Number(req.params.id);
+  if (o.unit_id && db.prepare('SELECT 1 FROM tenants WHERE unit_id=? AND active=1 AND id<>?').get(o.unit_id, id)) throw new Error('That unit already has a tenant');
+  if (o.phone && db.prepare('SELECT 1 FROM users WHERE phone = ? AND (tenant_id IS NULL OR tenant_id <> ?)').get(o.phone, id)) throw new Error('This phone number is already used by another login');
+  const keys = Object.keys(o);
+  if (keys.length) db.prepare(`UPDATE tenants SET ${keys.map((k) => k + ' = ?').join(', ')} WHERE id = ?`).run(...keys.map((k) => o[k]), id);
+  if (o.phone || o.name) db.prepare('UPDATE users SET phone = COALESCE(?, phone), name = COALESCE(?, name) WHERE tenant_id = ?').run(o.phone || null, o.name || null, id);
+  res.json({ ok: true });
+}));
+app.post('/api/tenants/:id/pin', owner, wrap((req, res) => {
+  const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(req.params.id); if (!t) throw new Error('Tenant not found');
+  const pin = String(crypto.randomInt(1000, 10000)); const hash = bcrypt.hashSync(pin, 10);
+  const u = db.prepare('SELECT id FROM users WHERE tenant_id = ?').get(t.id);
+  if (u) { db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(hash, u.id); db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); }
+  else db.prepare("INSERT INTO users (role, name, phone, pass_hash, tenant_id) VALUES ('tenant', ?, ?, ?, ?)").run(t.name, t.phone, hash, t.id);
+  res.json({ pin });
+}));
+app.post('/api/tenants/:id/moveout', owner, wrap((req, res) => {
+  const b = req.body;
+  db.prepare('UPDATE tenants SET active = 0, move_out = ?, deposit_refunded = ?, deposit_note = ? WHERE id = ?')
+    .run(date(b.move_out) || B.today(), num(b.deposit_refunded), str(b.deposit_note), req.params.id);
+  const u = db.prepare('SELECT id FROM users WHERE tenant_id = ?').get(req.params.id);
+  if (u) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+  res.json({ ok: true });
+}));
+app.delete('/api/tenants/:id', owner, wrap((req, res) => { db.prepare('DELETE FROM tenants WHERE id = ?').run(req.params.id); res.json({ ok: true }); }));
+app.get('/api/tenants/:id/reminder', owner, wrap((req, res) => {
+  const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(req.params.id); if (!t) throw new Error('Tenant not found');
+  res.json(reminderFor(t));
+}));
+app.get('/api/reminders', owner, (req, res) => {
+  const list = db.prepare('SELECT * FROM tenants WHERE active = 1 ORDER BY name').all().map((t) => ({ id: t.id, name: t.name, ...reminderFor(t) }));
+  res.json(list.filter((r) => r.balance > 0));
+});
+
+// ---------- bills ----------
+app.get('/api/bills', owner, (req, res) => {
+  const period = /^\d{4}-\d{2}$/.test(req.query.period || '') ? req.query.period : B.currentPeriod();
+  const bills = db.prepare('SELECT b.*, t.name, t.unit_id, t.phone FROM bills b JOIN tenants t ON t.id = b.tenant_id WHERE b.period = ? ORDER BY t.name').all(period);
+  const statusCache = {};
+  for (const b of bills) {
+    if (!statusCache[b.tenant_id]) statusCache[b.tenant_id] = B.tenantLedger(b.tenant_id).bills;
+    const lb = statusCache[b.tenant_id].find((x) => x.id === b.id);
+    Object.assign(b, { status: lb.status, balance: lb.balance, paid_amount: lb.paid_amount, unit_label: unitLabel(b.unit_id) });
+  }
+  res.json({ period, bills });
+});
+app.get('/api/bills/:id', owner, wrap((req, res) => {
+  const b = db.prepare('SELECT b.*, t.name, t.unit_id FROM bills b JOIN tenants t ON t.id = b.tenant_id WHERE b.id = ?').get(req.params.id);
+  if (!b) throw new Error('Bill not found');
+  const lb = B.tenantLedger(b.tenant_id).bills.find((x) => x.id === b.id);
+  res.json({ ...b, status: lb.status, balance: lb.balance, paid_amount: lb.paid_amount, unit_label: unitLabel(b.unit_id) });
+}));
+app.post('/api/bills/generate', owner, wrap((req, res) => {
+  const period = /^\d{4}-\d{2}$/.test(req.body.period || '') ? req.body.period : B.currentPeriod();
+  res.json({ created: B.generateBills(period) });
+}));
+app.put('/api/bills/:id', owner, wrap((req, res) => {
+  const b = req.body; const cur = db.prepare('SELECT * FROM bills WHERE id = ?').get(req.params.id); if (!cur) throw new Error('Bill not found');
+  db.prepare('UPDATE bills SET rent=?, water=?, maintenance=?, other=?, other_note=?, late_fee=?, elec_rate=?, due_date=? WHERE id=?')
+    .run(num(b.rent, cur.rent), num(b.water, cur.water), num(b.maintenance, cur.maintenance), num(b.other, cur.other), str(b.other_note ?? cur.other_note),
+      num(b.late_fee, cur.late_fee), num(b.elec_rate, cur.elec_rate), date(b.due_date) || cur.due_date, cur.id);
+  if (cur.elec_curr != null) B.setReading(cur.id, cur.elec_curr); else B.recalcBill(cur.id);
+  if ('elec_prev' in b && b.elec_prev !== '' && b.elec_prev != null) {
+    db.prepare('UPDATE bills SET elec_prev = ? WHERE id = ?').run(num(b.elec_prev), cur.id);
+    const c = db.prepare('SELECT elec_curr FROM bills WHERE id=?').get(cur.id).elec_curr; if (c != null) B.setReading(cur.id, c);
+  }
+  res.json({ ok: true });
+}));
+app.post('/api/bills/:id/reading', owner, wrap((req, res) => { B.setReading(req.params.id, num(req.body.curr)); res.json({ ok: true }); }));
+app.delete('/api/bills/:id', owner, wrap((req, res) => { db.prepare('DELETE FROM bills WHERE id = ?').run(req.params.id); res.json({ ok: true }); }));
+app.get('/api/bills/:id/pdf', anyUser, wrap(async (req, res) => {
+  const b = db.prepare('SELECT * FROM bills WHERE id = ?').get(req.params.id);
+  if (!b || !canSeeTenant(req, b.tenant_id)) throw new Error('Bill not found');
+  const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(b.tenant_id);
+  const bal = B.tenantLedger(t.id).balance;
+  const buf = await billPdf(b, t, unitLabel(t.unit_id), bal);
+  res.type('pdf').set('Content-Disposition', `inline; filename="Bill-${b.period}-${t.name.replace(/[^\w]+/g, '_')}.pdf"`).send(buf);
+}));
+
+// ---------- payments ----------
+app.get('/api/payments', owner, (req, res) => {
+  const where = []; const args = [];
+  if (req.query.status) { where.push('p.status = ?'); args.push(req.query.status); }
+  if (/^\d{4}-\d{2}$/.test(req.query.month || '')) { where.push('substr(p.date,1,7) = ?'); args.push(req.query.month); }
+  res.json(db.prepare(`SELECT p.*, t.name FROM payments p JOIN tenants t ON t.id = p.tenant_id ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY p.date DESC, p.id DESC LIMIT 500`).all(...args));
+});
+app.post('/api/payments', owner, wrap((req, res) => {
+  const b = req.body; if (!b.tenant_id || !(num(b.amount) > 0)) throw new Error('Tenant and amount are required');
+  const id = db.prepare("INSERT INTO payments (tenant_id, amount, date, method, ref, note, status, submitted_by) VALUES (?,?,?,?,?,?,'confirmed','owner')")
+    .run(b.tenant_id, num(b.amount), date(b.date) || B.today(), str(b.method) || 'cash', str(b.ref), str(b.note)).lastInsertRowid;
+  res.json({ id });
+}));
+app.post('/api/payments/:id/:action', owner, wrap((req, res) => {
+  if (!['confirm', 'reject'].includes(req.params.action)) throw new Error('Bad action');
+  db.prepare('UPDATE payments SET status = ? WHERE id = ?').run(req.params.action === 'confirm' ? 'confirmed' : 'rejected', req.params.id); res.json({ ok: true });
+}));
+app.delete('/api/payments/:id', owner, wrap((req, res) => { db.prepare('DELETE FROM payments WHERE id = ?').run(req.params.id); res.json({ ok: true }); }));
+app.get('/api/payments/:id/pdf', anyUser, wrap(async (req, res) => {
+  const p = db.prepare('SELECT * FROM payments WHERE id = ?').get(req.params.id);
+  if (!p || !canSeeTenant(req, p.tenant_id) || p.status !== 'confirmed') throw new Error('Receipt not available');
+  const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(p.tenant_id);
+  const L = B.tenantLedger(t.id);
+  const after = L.entries.find((e) => e.type === 'payment' && e.id === p.id);
+  const buf = await receiptPdf(p, t, unitLabel(t.unit_id), after ? after.balance : L.balance);
+  res.type('pdf').set('Content-Disposition', `inline; filename="Receipt-${p.id}.pdf"`).send(buf);
+}));
+
+app.get('/api/upi-qr', anyUser, wrap(async (req, res) => {
+  const link = upiLink(getSettings(), num(req.query.amount), str(req.query.note));
+  if (!link) throw new Error('Owner has not set a UPI ID yet');
+  res.type('png').send(await QRCode.toBuffer(link, { width: 360, margin: 1 }));
+}));
+
+// ---------- expenses ----------
+app.get('/api/expenses', owner, (req, res) => {
+  const m = /^\d{4}(-\d{2})?$/.test(req.query.month || '') ? req.query.month : null;
+  res.json(db.prepare(`SELECT e.*, p.name AS pname FROM expenses e LEFT JOIN properties p ON p.id = e.property_id ${m ? 'WHERE e.date LIKE ?' : ''} ORDER BY e.date DESC, e.id DESC LIMIT 500`)
+    .all(...(m ? [m + '%'] : [])).map((e) => ({ ...e, unit_label: unitLabel(e.unit_id) })));
+});
+app.post('/api/expenses', owner, wrap((req, res) => {
+  const b = req.body; if (!(num(b.amount) > 0)) throw new Error('Amount is required');
+  res.json({ id: db.prepare('INSERT INTO expenses (property_id, unit_id, ticket_id, category, amount, date, note) VALUES (?,?,?,?,?,?,?)')
+    .run(b.property_id || null, b.unit_id || null, b.ticket_id || null, str(b.category) || 'Other', num(b.amount), date(b.date) || B.today(), str(b.note)).lastInsertRowid });
+}));
+app.delete('/api/expenses/:id', owner, wrap((req, res) => { db.prepare('DELETE FROM expenses WHERE id = ?').run(req.params.id); res.json({ ok: true }); }));
+
+// ---------- maintenance tickets ----------
+function ticketDetail(id) {
+  const k = db.prepare('SELECT k.*, t.name AS tenant_name, t.phone AS tenant_phone FROM tickets k LEFT JOIN tenants t ON t.id = k.tenant_id WHERE k.id = ?').get(id);
+  if (!k) return null;
+  k.unit_label = unitLabel(k.unit_id);
+  k.comments = db.prepare('SELECT * FROM ticket_comments WHERE ticket_id = ? ORDER BY id').all(id);
+  k.expenses = db.prepare('SELECT * FROM expenses WHERE ticket_id = ?').all(id);
+  return k;
+}
+app.get('/api/tickets', owner, (req, res) => {
+  const st = req.query.status;
+  const rows = db.prepare(`SELECT k.*, t.name AS tenant_name FROM tickets k LEFT JOIN tenants t ON t.id = k.tenant_id
+    ${st === 'active' ? "WHERE k.status IN ('open','in_progress')" : st ? 'WHERE k.status = ?' : ''} ORDER BY k.updated_at DESC LIMIT 300`)
+    .all(...(st && st !== 'active' ? [st] : []));
+  res.json(rows.map((k) => ({ ...k, unit_label: unitLabel(k.unit_id) })));
+});
+app.post('/api/tickets', anyUser, wrap((req, res) => {
+  const b = req.body; if (!str(b.title)) throw new Error('Please describe the problem');
+  let tenantId = null, unitId = b.unit_id || null;
+  if (req.user.role === 'tenant') { tenantId = req.user.tenant_id; unitId = db.prepare('SELECT unit_id FROM tenants WHERE id=?').get(tenantId).unit_id; }
+  else if (b.tenant_id) { tenantId = Number(b.tenant_id); unitId = unitId || db.prepare('SELECT unit_id FROM tenants WHERE id=?').get(tenantId)?.unit_id; }
+  const prio = ['low', 'normal', 'high', 'urgent'].includes(b.priority) ? b.priority : 'normal';
+  const id = db.prepare('INSERT INTO tickets (tenant_id, unit_id, title, description, category, priority, photo) VALUES (?,?,?,?,?,?,?)')
+    .run(tenantId, unitId, str(b.title), str(b.description), str(b.category) || 'Other', prio, saveImage(b.photo)).lastInsertRowid;
+  res.json({ id });
+}));
+app.get('/api/tickets/:id', anyUser, wrap((req, res) => {
+  const k = ticketDetail(req.params.id);
+  if (!k || (req.user.role === 'tenant' && k.tenant_id !== req.user.tenant_id)) throw new Error('Request not found');
+  res.json(k);
+}));
+app.put('/api/tickets/:id', owner, wrap((req, res) => {
+  const st = req.body.status; if (!['open', 'in_progress', 'resolved', 'closed'].includes(st)) throw new Error('Bad status');
+  db.prepare("UPDATE tickets SET status = ?, updated_at = datetime('now','localtime'), resolved_at = CASE WHEN ? IN ('resolved','closed') THEN datetime('now','localtime') ELSE NULL END WHERE id = ?")
+    .run(st, st, req.params.id);
+  db.prepare("INSERT INTO ticket_comments (ticket_id, author_role, author_name, body) VALUES (?, 'system', 'Status', ?)").run(req.params.id, `Status changed to ${st.replace('_', ' ')}`);
+  res.json({ ok: true });
+}));
+app.post('/api/tickets/:id/comments', anyUser, wrap((req, res) => {
+  const k = db.prepare('SELECT * FROM tickets WHERE id = ?').get(req.params.id);
+  if (!k || (req.user.role === 'tenant' && k.tenant_id !== req.user.tenant_id)) throw new Error('Request not found');
+  if (!str(req.body.body) && !req.body.photo) throw new Error('Write a message');
+  db.prepare('INSERT INTO ticket_comments (ticket_id, author_role, author_name, body, photo) VALUES (?,?,?,?,?)')
+    .run(k.id, req.user.role, req.user.name, str(req.body.body), saveImage(req.body.photo));
+  // tenant reopening a resolved ticket
+  if (req.user.role === 'tenant' && k.status === 'resolved') db.prepare("UPDATE tickets SET status='open' WHERE id=?").run(k.id);
+  db.prepare("UPDATE tickets SET updated_at = datetime('now','localtime') WHERE id = ?").run(k.id);
+  res.json({ ok: true });
+}));
+app.get('/uploads/:file', anyUser, (req, res) => {
+  const f = path.basename(req.params.file);
+  if (req.user.role === 'tenant') {
+    const ok = db.prepare(`SELECT 1 FROM tickets k WHERE k.tenant_id = ? AND (k.photo = ? OR EXISTS (SELECT 1 FROM ticket_comments c WHERE c.ticket_id = k.id AND c.photo = ?))`).get(req.user.tenant_id, f, f);
+    if (!ok) return res.status(404).end();
+  }
+  res.sendFile(path.join(UPLOADS, f), (e) => e && res.status(404).end());
+});
+
+// ---------- tenant portal ----------
+app.get('/api/my', auth('tenant'), (req, res) => {
+  const s = getSettings();
+  const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(req.user.tenant_id);
+  const L = B.tenantLedger(t.id);
+  res.json({
+    tenant: { name: t.name, phone: t.phone, unit_label: unitLabel(t.unit_id), rent: t.rent, deposit: t.deposit, deposit_paid: t.deposit_paid, agreement_start: t.agreement_start, agreement_end: t.agreement_end, due_day: t.due_day, move_in: t.move_in },
+    business: { name: s.business_name, owner_name: s.owner_name, owner_phone: s.owner_phone, upi_id: s.upi_id, upi_name: s.upi_name },
+    ledger: { balance: L.balance, bills: L.bills.slice().reverse(), entries: L.entries },
+    payments: db.prepare('SELECT * FROM payments WHERE tenant_id = ? ORDER BY date DESC, id DESC').all(t.id),
+    tickets: db.prepare('SELECT * FROM tickets WHERE tenant_id = ? ORDER BY updated_at DESC').all(t.id),
+    upi_link: upiLink(s, L.balance > 0 ? L.balance : 0, `Rent ${t.name}`),
+  });
+});
+app.post('/api/my/payments', auth('tenant'), wrap((req, res) => {
+  const b = req.body; if (!(num(b.amount) > 0)) throw new Error('Enter the amount you paid');
+  if (str(b.ref).length < 4) throw new Error('Enter the UPI transaction / UTR number from your payment app');
+  const id = db.prepare("INSERT INTO payments (tenant_id, amount, date, method, ref, note, status, submitted_by) VALUES (?,?,?,?,?,?,'pending','tenant')")
+    .run(req.user.tenant_id, num(b.amount), date(b.date) || B.today(), 'upi', str(b.ref), str(b.note)).lastInsertRowid;
+  res.json({ id });
+}));
+
+// ---------- reports, export, backup ----------
+app.get('/api/reports', owner, (req, res) => {
+  const year = /^\d{4}$/.test(req.query.year || '') ? req.query.year : B.today().slice(0, 4);
+  const months = [];
+  for (let m = 1; m <= 12; m++) {
+    const p = `${year}-${String(m).padStart(2, '0')}`;
+    months.push({
+      period: p,
+      billed: db.prepare('SELECT COALESCE(SUM(total),0) s FROM bills WHERE period = ?').get(p).s,
+      collected: db.prepare("SELECT COALESCE(SUM(amount),0) s FROM payments WHERE status='confirmed' AND substr(date,1,7)=?").get(p).s,
+      expenses: db.prepare('SELECT COALESCE(SUM(amount),0) s FROM expenses WHERE substr(date,1,7)=?').get(p).s,
+    });
+  }
+  const byCategory = db.prepare('SELECT category, SUM(amount) total FROM expenses WHERE substr(date,1,4)=? GROUP BY category ORDER BY total DESC').all(year);
+  const byProperty = db.prepare(`SELECT p.name, COALESCE(SUM(pay.amount),0) collected FROM properties p
+    LEFT JOIN units u ON u.property_id = p.id LEFT JOIN tenants t ON t.unit_id = u.id
+    LEFT JOIN payments pay ON pay.tenant_id = t.id AND pay.status='confirmed' AND substr(pay.date,1,4)=? GROUP BY p.id ORDER BY p.name`).all(year);
+  res.json({ year, months, byCategory, byProperty });
+});
+function csv(rows) {
+  if (!rows.length) return '';
+  const cols = Object.keys(rows[0]);
+  const esc = (v) => { const s = v == null ? '' : String(v); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
+  return [cols.join(','), ...rows.map((r) => cols.map((c) => esc(r[c])).join(','))].join('\n');
+}
+app.get('/api/export/:kind', owner, (req, res) => {
+  const q = {
+    payments: "SELECT p.id, p.date, t.name AS tenant, p.amount, p.method, p.ref, p.status, p.note FROM payments p JOIN tenants t ON t.id=p.tenant_id ORDER BY p.date",
+    bills: 'SELECT b.period, t.name AS tenant, b.rent, b.elec_units, b.elec_amount, b.water, b.maintenance, b.other, b.late_fee, b.total, b.due_date FROM bills b JOIN tenants t ON t.id=b.tenant_id ORDER BY b.period, t.name',
+    expenses: 'SELECT e.date, p.name AS property, e.category, e.amount, e.note FROM expenses e LEFT JOIN properties p ON p.id=e.property_id ORDER BY e.date',
+    tenants: 'SELECT id, name, phone, email, move_in, move_out, active, rent, deposit, deposit_paid, deposit_refunded, agreement_start, agreement_end FROM tenants ORDER BY name',
+  }[req.params.kind];
+  if (!q) return res.status(404).end();
+  res.type('text/csv').set('Content-Disposition', `attachment; filename="kiraya-${req.params.kind}.csv"`).send(csv(db.prepare(q).all()));
+});
+app.get('/api/backup', owner, wrap(async (req, res) => {
+  const file = path.join(DATA_DIR, `backup-${Date.now()}.db`);
+  await db.backup(file);
+  res.download(file, `kiraya-backup-${B.today()}.db`, () => fs.unlink(file, () => {}));
+}));
+
+app.get('/healthz', (req, res) => res.send('ok'));
+app.get(/^\/(?!api|uploads).*/, (req, res) => res.sendFile(path.join(__dirname, '..', 'public', 'index.html')));
+
+// ---------- scheduled jobs ----------
+function dailyJobs() {
+  try {
+    if (getSettings().auto_generate === '1' && ownerExists()) {
+      const n = B.generateBills(); if (n) console.log(`[kiraya] generated ${n} bills for ${B.currentPeriod()}`);
+    }
+    const f = B.applyLateFees(); if (f) console.log(`[kiraya] late fee applied on ${f} bills`);
+  } catch (e) { console.error('[kiraya] daily job failed', e); }
+}
+cron.schedule('5 6 * * *', dailyJobs);
+dailyJobs();
+
+const PORT = process.env.PORT || 8098;
+app.listen(PORT, () => console.log(`[kiraya] running on port ${PORT}`));

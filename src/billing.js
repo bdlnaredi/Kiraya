@@ -1,0 +1,142 @@
+const { db, getSettings } = require('./db');
+
+const pad = (n) => String(n).padStart(2, '0');
+function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+function currentPeriod() { return today().slice(0, 7); }
+function daysInMonth(period) { const [y, m] = period.split('-').map(Number); return new Date(y, m, 0).getDate(); }
+function monthsBetween(a, b) { // whole months from date a to date b
+  const [ay, am, ad] = a.split('-').map(Number); const [by, bm, bd] = b.split('-').map(Number);
+  let m = (by - ay) * 12 + (bm - am); if (bd < ad) m -= 1; return m;
+}
+function addMonths(date, n) {
+  const [y, m, d] = date.split('-').map(Number);
+  const dt = new Date(y, m - 1 + n, 1);
+  const dim = new Date(dt.getFullYear(), dt.getMonth() + 1, 0).getDate();
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(Math.min(d, dim))}`;
+}
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+function recalcBill(id) {
+  const b = db.prepare('SELECT * FROM bills WHERE id = ?').get(id);
+  if (!b) return;
+  const total = r2(b.rent + b.elec_amount + b.water + b.maintenance + b.other + b.late_fee);
+  db.prepare('UPDATE bills SET total = ? WHERE id = ?').run(total, id);
+}
+
+/** Apply yearly (or every N months) rent increase if due. Returns current rent. */
+function applyHike(t, period) {
+  if (!t.hike_pct || !t.hike_months) return t.rent;
+  const base = t.rent_revised_on || t.agreement_start || t.move_in;
+  if (!base) return t.rent;
+  const periodStart = `${period}-01`;
+  let rent = t.rent; let revised = base; let changed = false;
+  while (monthsBetween(revised, periodStart) >= t.hike_months) {
+    revised = addMonths(revised, t.hike_months);
+    rent = Math.round(rent * (1 + t.hike_pct / 100));
+    changed = true;
+  }
+  if (changed) db.prepare('UPDATE tenants SET rent = ?, rent_revised_on = ? WHERE id = ?').run(rent, revised, t.id);
+  return rent;
+}
+
+/** Create bills for every active tenant for a period (YYYY-MM). Safe to run many times. */
+function generateBills(period = currentPeriod()) {
+  const s = getSettings();
+  const lastDay = `${period}-${pad(daysInMonth(period))}`;
+  const tenants = db.prepare(`SELECT * FROM tenants WHERE active = 1 AND (move_in IS NULL OR move_in <= ?)`).all(lastDay);
+  const exists = db.prepare('SELECT id FROM bills WHERE tenant_id = ? AND period = ?');
+  const ins = db.prepare(`INSERT INTO bills (tenant_id, period, rent, elec_prev, elec_rate, water, maintenance, due_date)
+                          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  let created = 0;
+  const tx = db.transaction(() => {
+    for (const t of tenants) {
+      if (exists.get(t.id, period)) continue;
+      let rent = applyHike(t, period);
+      // First month pro-rata if they moved in mid-month
+      if (t.move_in && t.move_in.slice(0, 7) === period) {
+        const day = Number(t.move_in.slice(8, 10));
+        if (day > 1) { const dim = daysInMonth(period); rent = Math.round(rent * (dim - day + 1) / dim); }
+      }
+      const dueDay = Math.min(Number(t.due_day || s.default_due_day || 5), daysInMonth(period));
+      const rate = t.elec_rate != null && t.elec_rate !== '' ? t.elec_rate : Number(s.elec_rate || 0);
+      const info = ins.run(t.id, period, rent, t.elec_metered ? t.last_reading : null, t.elec_metered ? rate : 0,
+        t.water_charge || 0, t.maintenance_charge || 0, `${period}-${pad(dueDay)}`);
+      recalcBill(info.lastInsertRowid);
+      created++;
+    }
+  });
+  tx();
+  return created;
+}
+
+/** Save a meter reading on a bill and recompute electricity. */
+function setReading(billId, curr) {
+  const b = db.prepare('SELECT * FROM bills WHERE id = ?').get(billId);
+  if (!b) throw new Error('Bill not found');
+  curr = Number(curr);
+  const prev = Number(b.elec_prev || 0);
+  if (curr < prev) throw new Error(`Reading ${curr} is less than previous reading ${prev}`);
+  const units = r2(curr - prev);
+  db.prepare('UPDATE bills SET elec_curr = ?, elec_units = ?, elec_amount = ? WHERE id = ?')
+    .run(curr, units, r2(units * b.elec_rate), billId);
+  recalcBill(billId);
+  // Move the tenant's meter forward only if this is their latest bill
+  const latest = db.prepare('SELECT id FROM bills WHERE tenant_id = ? ORDER BY period DESC LIMIT 1').get(b.tenant_id);
+  if (latest && latest.id === b.id) db.prepare('UPDATE tenants SET last_reading = ? WHERE id = ?').run(curr, b.tenant_id);
+}
+
+/** Ledger: bills + confirmed payments, oldest first, with paid status per bill (FIFO). */
+function tenantLedger(tenantId) {
+  const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+  const bills = db.prepare('SELECT * FROM bills WHERE tenant_id = ? ORDER BY period').all(tenantId);
+  const payments = db.prepare("SELECT * FROM payments WHERE tenant_id = ? AND status = 'confirmed' ORDER BY date, id").all(tenantId);
+  const paid = payments.reduce((a, p) => a + p.amount, 0);
+  let pool = paid - (t.opening_balance || 0);
+  const td = today();
+  for (const b of bills) {
+    const covered = Math.max(0, Math.min(b.total, pool));
+    pool -= covered;
+    b.paid_amount = r2(covered);
+    b.balance = r2(b.total - covered);
+    b.status = b.balance <= 0.009 ? 'paid' : (b.due_date < td ? 'overdue' : (covered > 0 ? 'partial' : 'due'));
+  }
+  const billed = bills.reduce((a, b) => a + b.total, 0) + (t.opening_balance || 0);
+  const entries = [
+    ...(t.opening_balance ? [{ type: 'opening', date: t.move_in || '', label: 'Opening balance', debit: t.opening_balance, credit: 0 }] : []),
+    ...bills.map((b) => ({ type: 'bill', id: b.id, date: `${b.period}-01`, label: `Bill ${b.period}`, debit: b.total, credit: 0 })),
+    ...payments.map((p) => ({ type: 'payment', id: p.id, date: p.date, label: `Paid (${p.method}${p.ref ? ' ' + p.ref : ''})`, debit: 0, credit: p.amount })),
+  ].sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.type === 'payment' ? 1 : -1));
+  let run = 0; for (const e of entries) { run += e.debit - e.credit; e.balance = r2(run); }
+  return { bills, payments, billed: r2(billed), paid: r2(paid), balance: r2(billed - paid), entries };
+}
+
+/** Add late fees to unpaid bills past due date + grace days. */
+function applyLateFees() {
+  const s = getSettings();
+  if (s.late_fee_type === 'none' || !Number(s.late_fee_amount)) return 0;
+  const grace = Number(s.grace_days || 0); const amt = Number(s.late_fee_amount); const cap = Number(s.late_fee_cap || 0);
+  const td = today(); let changed = 0;
+  for (const t of db.prepare('SELECT id FROM tenants').all()) {
+    const { bills } = tenantLedger(t.id);
+    for (const b of bills) {
+      if (b.balance <= 0.009 || !b.due_date) continue;
+      const lateDays = Math.floor((new Date(td) - new Date(b.due_date)) / 86400000) - grace;
+      if (lateDays <= 0) continue;
+      let fee;
+      if (s.late_fee_type === 'flat') fee = amt;
+      else if (s.late_fee_type === 'percent') fee = r2(b.rent * amt / 100);
+      else fee = amt * lateDays; // per_day
+      if (cap > 0) fee = Math.min(fee, cap);
+      if (fee > b.late_fee) {
+        db.prepare('UPDATE bills SET late_fee = ? WHERE id = ?').run(fee, b.id);
+        recalcBill(b.id); changed++;
+      }
+    }
+  }
+  return changed;
+}
+
+module.exports = { today, currentPeriod, generateBills, setReading, recalcBill, tenantLedger, applyLateFees, r2, addMonths };

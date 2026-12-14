@@ -1,0 +1,177 @@
+const Database = require('better-sqlite3');
+const path = require('path');
+const fs = require('fs');
+
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, '..', 'data');
+fs.mkdirSync(path.join(DATA_DIR, 'uploads'), { recursive: true });
+
+const db = new Database(path.join(DATA_DIR, 'kiraya.db'));
+db.pragma('journal_mode = WAL');
+db.pragma('foreign_keys = ON');
+
+db.exec(`
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY,
+  role TEXT NOT NULL CHECK (role IN ('owner','tenant')),
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL UNIQUE,
+  pass_hash TEXT NOT NULL,
+  tenant_id INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS properties (
+  id INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  address TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS units (
+  id INTEGER PRIMARY KEY,
+  property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+  name TEXT NOT NULL,
+  rent REAL DEFAULT 0,
+  deposit REAL DEFAULT 0,
+  notes TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS tenants (
+  id INTEGER PRIMARY KEY,
+  unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+  name TEXT NOT NULL,
+  phone TEXT NOT NULL,
+  email TEXT DEFAULT '',
+  id_proof TEXT DEFAULT '',
+  members INTEGER DEFAULT 1,
+  move_in TEXT,
+  move_out TEXT,
+  active INTEGER DEFAULT 1,
+  rent REAL DEFAULT 0,
+  rent_revised_on TEXT,
+  hike_pct REAL DEFAULT 0,
+  hike_months INTEGER DEFAULT 12,
+  due_day INTEGER DEFAULT 5,
+  water_charge REAL DEFAULT 0,
+  maintenance_charge REAL DEFAULT 0,
+  elec_metered INTEGER DEFAULT 1,
+  elec_rate REAL,
+  last_reading REAL DEFAULT 0,
+  deposit REAL DEFAULT 0,
+  deposit_paid REAL DEFAULT 0,
+  deposit_refunded REAL DEFAULT 0,
+  deposit_note TEXT DEFAULT '',
+  agreement_start TEXT,
+  agreement_end TEXT,
+  opening_balance REAL DEFAULT 0,
+  notes TEXT DEFAULT '',
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS bills (
+  id INTEGER PRIMARY KEY,
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  period TEXT NOT NULL,
+  rent REAL DEFAULT 0,
+  elec_prev REAL,
+  elec_curr REAL,
+  elec_units REAL DEFAULT 0,
+  elec_rate REAL DEFAULT 0,
+  elec_amount REAL DEFAULT 0,
+  water REAL DEFAULT 0,
+  maintenance REAL DEFAULT 0,
+  other REAL DEFAULT 0,
+  other_note TEXT DEFAULT '',
+  late_fee REAL DEFAULT 0,
+  total REAL DEFAULT 0,
+  due_date TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime')),
+  UNIQUE (tenant_id, period)
+);
+
+CREATE TABLE IF NOT EXISTS payments (
+  id INTEGER PRIMARY KEY,
+  tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+  amount REAL NOT NULL,
+  date TEXT NOT NULL,
+  method TEXT DEFAULT 'cash',
+  ref TEXT DEFAULT '',
+  note TEXT DEFAULT '',
+  status TEXT DEFAULT 'confirmed' CHECK (status IN ('confirmed','pending','rejected')),
+  submitted_by TEXT DEFAULT 'owner',
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS expenses (
+  id INTEGER PRIMARY KEY,
+  property_id INTEGER REFERENCES properties(id) ON DELETE SET NULL,
+  unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+  ticket_id INTEGER REFERENCES tickets(id) ON DELETE SET NULL,
+  category TEXT DEFAULT 'Repair',
+  amount REAL NOT NULL,
+  date TEXT NOT NULL,
+  note TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS tickets (
+  id INTEGER PRIMARY KEY,
+  tenant_id INTEGER REFERENCES tenants(id) ON DELETE SET NULL,
+  unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+  title TEXT NOT NULL,
+  description TEXT DEFAULT '',
+  category TEXT DEFAULT 'Other',
+  priority TEXT DEFAULT 'normal',
+  status TEXT DEFAULT 'open',
+  photo TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime')),
+  updated_at TEXT DEFAULT (datetime('now','localtime')),
+  resolved_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS ticket_comments (
+  id INTEGER PRIMARY KEY,
+  ticket_id INTEGER NOT NULL REFERENCES tickets(id) ON DELETE CASCADE,
+  author_role TEXT NOT NULL,
+  author_name TEXT NOT NULL,
+  body TEXT DEFAULT '',
+  photo TEXT,
+  created_at TEXT DEFAULT (datetime('now','localtime'))
+);
+`);
+
+const DEFAULT_SETTINGS = {
+  business_name: 'My Rentals',
+  owner_name: '',
+  owner_phone: '',
+  upi_id: '',
+  upi_name: '',
+  default_due_day: '5',
+  elec_rate: '8',
+  late_fee_type: 'flat', // flat | percent | per_day | none
+  late_fee_amount: '200',
+  late_fee_cap: '1000',
+  grace_days: '3',
+  auto_generate: '1',
+  public_url: '',
+  receipt_footer: 'Thank you!',
+};
+
+function getSettings() {
+  const s = { ...DEFAULT_SETTINGS };
+  for (const r of db.prepare('SELECT key, value FROM settings').all()) s[r.key] = r.value;
+  return s;
+}
+function setSettings(obj) {
+  const st = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  const tx = db.transaction((o) => { for (const [k, v] of Object.entries(o)) if (k in DEFAULT_SETTINGS) st.run(k, String(v ?? '')); });
+  tx(obj);
+}
+
+module.exports = { db, DATA_DIR, getSettings, setSettings };
