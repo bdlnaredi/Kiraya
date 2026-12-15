@@ -100,7 +100,7 @@ function register(app, { owner, anyUser, can, wrap, unitLabel }) {
       .run(a.id, tenantId, name, date, start, end, Math.max(0, num(b.people)), str(b.purpose), auto ? 'approved' : 'pending', charge).lastInsertRowid;
     const bk = db.prepare('SELECT * FROM bookings WHERE id = ?').get(id);
     if (auto) addCharge(bk, a);
-    if (!auto) notify({ owner: true, perms: ['tenants'] }, { title: `📅 Booking request: ${a.name}`, body: `${name} · ${date} ${start}–${end}${str(b.purpose) ? ' · ' + str(b.purpose) : ''}`, path: 'bookings', channel: 'general' });
+    if (!auto) notify({ owner: true, perms: ['tenants'] }, { feature: 'bookings', title: `📅 Booking request: ${a.name}`, body: `${name} · ${date} ${start}–${end}${str(b.purpose) ? ' · ' + str(b.purpose) : ''}`, path: 'bookings', channel: 'general' });
     res.json({ id, status: bk.status, charge });
   }));
 
@@ -114,7 +114,7 @@ function register(app, { owner, anyUser, can, wrap, unitLabel }) {
       if (u.role === 'tenant' && (bk.date < today() || (bk.date === today() && bk.start <= nowHm()))) throw new Error('This booking has already started. Ask the owner.');
       db.prepare("UPDATE bookings SET status = 'cancelled', note = ? WHERE id = ?").run(str(req.body?.note) || `Cancelled by ${who(u)}`, bk.id);
       dropCharge(bk);
-      if (u.role === 'tenant') notify({ owner: true }, { title: `Booking cancelled: ${a.name}`, body: `${bk.booked_by} · ${bk.date} ${bk.start}–${bk.end}`, path: 'bookings', channel: 'general' });
+      if (u.role === 'tenant') notify({ owner: true }, { feature: 'bookings', title: `Booking cancelled: ${a.name}`, body: `${bk.booked_by} · ${bk.date} ${bk.start}–${bk.end}`, path: 'bookings', channel: 'general' });
     } else if (act === 'approve' || act === 'reject') {
       if (!manager(u)) throw new Error('You are not allowed to do this. Ask the owner.');
       if (bk.status !== 'pending') throw new Error('This booking is already ' + bk.status);

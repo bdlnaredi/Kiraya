@@ -2,7 +2,7 @@
  * The owner pastes a Firebase service-account key in Settings; without it everything here quietly does nothing.
  * Messages are data-only, so the Kiraya Android app decides how they look (and never shows the server address). */
 const crypto = require('crypto');
-const { db, getSettings, setSettings } = require('./db');
+const { db, getSettings, setSettings, tenantFeatureOn } = require('./db');
 
 let cached = { token: null, exp: 0, key: '' };
 
@@ -74,6 +74,11 @@ const tenantUsers = (tenantIds) => {
 
 /** Fire-and-forget notify. to = { owner: true, perms: ['gate'], allStaff: true, tenants: [ids] | 'all', users: [ids], except: userId } */
 function notify(to, msg) {
+  const hidden = msg.feature && !tenantFeatureOn(msg.feature); // feature not shown to tenants: don't tell them
+  if (hidden) {
+    to = { ...to, tenants: null };
+    if (to.users?.length) { const t = new Set(db.prepare("SELECT id FROM users WHERE role = 'tenant'").all().map((r) => r.id)); to.users = to.users.filter((id) => !t.has(id)); }
+  }
   const ids = [
     ...(to.owner ? owners() : []),
     ...(to.perms ? staffWith(...to.perms) : []),

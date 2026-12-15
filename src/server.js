@@ -6,7 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const cron = require('node-cron');
 const QRCode = require('qrcode');
-const { db, DATA_DIR, getSettings, setSettings, PERMS } = require('./db');
+const { db, DATA_DIR, getSettings, setSettings, PERMS, TENANT_FEATURES, tenantFeatureOn } = require('./db');
 const B = require('./billing');
 const { billPdf, receiptPdf, upiLink, money } = require('./pdf');
 const G = require('./gdrive');
@@ -79,7 +79,7 @@ const ownerExists = () => !!db.prepare("SELECT 1 FROM users WHERE role = 'owner'
 
 app.get('/api/status', (req, res) => {
   const s = getSettings();
-  res.json({ setup_needed: !ownerExists(), user: currentUser(req), business_name: s.business_name, app_link: s.app_link, rent_in_advance: B.isAdvance(s), default_due_day: Number(s.default_due_day) || 25 });
+  res.json({ setup_needed: !ownerExists(), user: currentUser(req), business_name: s.business_name, app_link: s.app_link, tenant_features: TENANT_FEATURES.filter(tenantFeatureOn), rent_in_advance: B.isAdvance(s), default_due_day: Number(s.default_due_day) || 25 });
 });
 
 app.post('/api/setup', wrap((req, res) => {
@@ -512,6 +512,16 @@ app.get('/uploads/:file', anyUser, (req, res) => {
 });
 
 // ---------- gate & visitors ----------
+// Building features switched off for tenants: only owner & staff may use them
+const FEATURE_PATHS = [['/api/visitors', 'visitors'], ['/api/passes', 'visitors'], ['/api/notices', 'notices'], ['/api/polls', 'polls'], ['/api/posts', 'board'],
+  ['/api/bookings', 'bookings'], ['/api/amenities', 'bookings'], ['/api/helpers', 'helpers'], ['/api/parking', 'parking'], ['/api/sos', 'sos']];
+app.use((req, res, next) => {
+  const hit = FEATURE_PATHS.find(([p]) => req.path === p || req.path.startsWith(p + '/'));
+  if (!hit || tenantFeatureOn(hit[1])) return next();
+  const u = currentUser(req);
+  if (u?.role === 'tenant') return res.status(403).json({ error: 'This is not turned on yet.' });
+  next();
+});
 const canOpenVisitorPhoto = VIS.register(app, { can, anyUser, wrap, unitLabel, saveImage, who });
 PUSH.register(app, { owner, anyUser, wrap });
 COMM.register(app, { owner, anyUser, wrap, saveImage, unitLabel });

@@ -128,7 +128,11 @@ async function share(text) {
 // ---------- routing ----------
 const OWNER_TABS = (dot) => [['', '🏠', 'Home'], can('rent', 'tenants') && ['tenants', '👥', 'Tenants'], can('rent') && ['bills', '🧾', 'Bills'],
   can('rent') && ['payments', '₹', 'Payments', dot.pay], can('repairs') && ['repairs', '🔧', 'Repairs', dot.rep], STATE.user?.role === 'staff' && can('gate') && ['gate', '🛡️', 'Gate', dot.gate], ['more', '☰', 'More']].filter(Boolean);
-const TENANT_TABS = [['', '🏠', 'Home'], ['bills', '🧾', 'Bills'], ['visitors', '🚪', 'Visitors'], ['community', '🏘️', 'Community'], ['account', '👤', 'Account']];
+/** Is this building feature turned on for me? Owner & staff always; tenants only when the owner switched it on. */
+const tf = (f) => STATE.user?.role !== 'tenant' || (STATE.tenant_features || []).includes(f);
+const TENANT_FEATURE_LIST = [['visitors', '🚪 Visitors & gate passes', 'Allow/deny at the gate, passes in advance, visitor history'], ['notices', '📢 Notice board', ''], ['polls', '🗳️ Polls', ''],
+  ['board', '🏘️ Community board', 'Lost & found, for sale, chat'], ['bookings', '📅 Hall & amenity booking', ''], ['helpers', '🧹 Daily help', 'Add maid/cook, codes, attendance'], ['parking', '🚗 Parking', 'Their slot and vehicle'], ['sos', '🚨 SOS button', '']];
+const TENANT_TABS = () => [['', '🏠', 'Home'], ['bills', '🧾', 'Bills'], tf('visitors') && ['visitors', '🚪', 'Visitors'], ...[tf('notices') || tf('polls') || tf('board') || tf('bookings') || tf('helpers') || tf('parking') ? ['community', '🏘️', 'Community'] : ['community', '🔧', 'Repairs']], ['account', '👤', 'Account']].filter(Boolean);
 let DOTS = { pay: 0, rep: 0, gate: 0 };
 const SHARED_ROUTES = { notices: noticesPage, polls: pollsPage, board: boardPage, post: postPage, bookings: bookingsPage, helpers: helpersPage, parking: parkingPage, sos: sosPage };
 const OWNER_ROUTES = { ...SHARED_ROUTES, push: pushPage, gate: gatePage, visitors: visitorLogPage, staff: staffPage, member: memberPage, backup: backupPage, '': ownerHome, tenants: tenantsPage, tenant: tenantPage, bills: billsPage, payments: paymentsPage, repairs: repairsPage, ticket: ticketPage, more: morePage, properties: propertiesPage, expenses: expensesPage, reports: reportsPage, reminders: remindersPage, settings: settingsPage };
@@ -140,13 +144,14 @@ async function route() {
   const argFull = sub ? `${arg}~${sub}` : arg;
   if (!STATE.user) { setTabs(null); return STATE.setup ? setupPage() : loginPage(); }
   const owner = STATE.user.role !== 'tenant'; // owner and staff share the management screens
-  if (!owner) { startVisitorWatch(); if (Object.keys(SHARED_ROUTES).includes(name) || name === 'repairs' || name === 'ticket') setTabs(TENANT_TABS, 'community'); }
+  if (!owner && tf('visitors')) startVisitorWatch();
   else startSosWatch();
   registerPush();
   if (name !== 'gate') clearInterval(GATE_POLL);
   const routes = owner ? OWNER_ROUTES : TENANT_ROUTES;
   const fn = routes[name] || routes[''];
-  setTabs(owner ? OWNER_TABS(DOTS) : TENANT_TABS, routes[name] ? (['tenant'].includes(name) ? 'tenants' : name === 'ticket' ? 'repairs' : name) : '');
+  setTabs(owner ? OWNER_TABS(DOTS) : TENANT_TABS(), routes[name] ? (['tenant'].includes(name) ? 'tenants' : name === 'ticket' ? 'repairs' : name) : '');
+  if (!owner && (Object.keys(SHARED_ROUTES).includes(name) || name === 'repairs' || name === 'ticket')) setTabs(TENANT_TABS(), 'community');
   if (owner && ['properties', 'expenses', 'reports', 'reminders', 'settings', 'backup', 'staff', 'member', 'visitors', 'push', ...Object.keys(SHARED_ROUTES)].includes(name) || (name === 'gate' && isOwner())) setTabs(OWNER_TABS(DOTS), 'more');
   try { await fn(argFull); } catch (e) { if (e.message !== 'Please log in') view(`<div class="empty">${esc(e.message)}</div>`); }
 }
@@ -154,7 +159,7 @@ window.addEventListener('hashchange', route);
 
 async function boot() {
   const s = await api('/api/status');
-  STATE.user = s.user; STATE.setup = s.setup_needed; STATE.business = s.business_name; STATE.app_link = s.app_link; STATE.advance = s.rent_in_advance; STATE.dueDay = s.default_due_day;
+  STATE.user = s.user; STATE.setup = s.setup_needed; STATE.business = s.business_name; STATE.app_link = s.app_link; STATE.tenant_features = s.tenant_features || []; STATE.advance = s.rent_in_advance; STATE.dueDay = s.default_due_day;
   route();
 }
 
@@ -553,7 +558,8 @@ function morePage() {
       ['bookings', '📅', 'Hall & amenity booking', 'Banquet hall, terrace, guest room…'], ['board', '🏘️', 'Community board', 'Lost & found, for sale, chat'],
       can('gate') && ['helpers', '🧹', 'Daily help', 'Maids, cooks, drivers — codes and attendance'], ['parking', '🚗', 'Parking', 'Slots, vehicles, find a vehicle'],
       ['sos', '🚨', 'SOS alerts', 'Emergencies raised — and raise one'], isOwner() && ['push', '🔔', 'Push notifications', 'Alerts on phones even when the app is closed'], isOwner() && ['backup', '☁️', 'Google Drive backup', 'Automatic backups and restore'], isOwner() && ['settings', '⚙️', 'Settings', 'UPI, due date, late fee, electricity rate']]
-      .filter(Boolean).map(([h, ic, t, s]) => `<li class="tap" onclick="go('${h}')"><div class="avatar">${ic}</div><div class="main"><div class="t">${t}</div><div class="s">${s}</div></div><span class="muted">›</span></li>`).join('')}</ul></div>
+      .filter(Boolean).map((x) => { const f = { notices: 'notices', polls: 'polls', bookings: 'bookings', board: 'board', helpers: 'helpers', parking: 'parking', sos: 'sos', visitors: 'visitors' }[x[0]];
+        return f && !(STATE.tenant_features || []).includes(f) ? [x[0], x[1], x[2], x[3] + ' · 🔒 hidden from tenants'] : x; }).map(([h, ic, t, s]) => `<li class="tap" onclick="go('${h}')"><div class="avatar">${ic}</div><div class="main"><div class="t">${t}</div><div class="s">${s}</div></div><span class="muted">›</span></li>`).join('')}</ul></div>
     ${isOwner() ? `<div class="card"><h2>Export & backup</h2><div class="actions">
       <a class="btn small" href="/api/export/payments">Payments CSV</a><a class="btn small" href="/api/export/bills">Bills CSV</a><a class="btn small" href="/api/export/expenses">Expenses CSV</a><a class="btn small" href="/api/export/tenants">Tenants CSV</a>
       <a class="btn small" href="/api/backup">Download full backup</a></div><p class="hint">The backup file (.zip) has all data and repair photos. For automatic backups use Google Drive backup.</p></div>` : ''}
@@ -637,6 +643,7 @@ async function remindersPage() {
 async function settingsPage() {
   setTop('Settings', { back: 'more' });
   const s = await api('/api/settings');
+  for (const [f] of TENANT_FEATURE_LIST) s['tf_' + f] = (s.tenant_features || '').split(',').includes(f);
   view(`<div class="card"><form id="stf">${[
     { legend: 'Business', fields: [{ name: 'business_name', label: 'Business / building name' }, { name: 'owner_name', label: 'Owner name (on bills)' }, { name: 'owner_phone', label: 'Owner phone (on bills)', type: 'tel' }] },
     { legend: 'UPI — where tenants pay', fields: [{ name: 'upi_id', label: 'UPI ID', ph: 'name@okhdfcbank', hint: 'Shown as a QR on every bill and in the tenant app' }, { name: 'upi_name', label: 'Name on UPI account' }] },
@@ -649,10 +656,16 @@ async function settingsPage() {
       { name: 'late_fee_type', label: 'Type', type: 'select', options: [['none', 'No late fee'], ['flat', 'Fixed amount once'], ['percent', '% of rent once'], ['per_day', 'Amount per day late']], full: true },
       { name: 'late_fee_amount', label: 'Amount (₹ or %)', type: 'number' }, { name: 'grace_days', label: 'Grace days after due', type: 'number', step: 1 },
       { name: 'late_fee_cap', label: 'Maximum late fee ₹ (0 = no limit)', type: 'number', full: true }] },
+    { legend: 'Show to tenants', fields: [...TENANT_FEATURE_LIST.map(([f, l, h]) => ({ name: 'tf_' + f, label: l, type: 'checkbox', hint: h }))] },
     { legend: 'Gate & visitors', fields: [{ name: 'visitor_approval', label: 'Tenant must OK before the guard lets in…', type: 'select', options: [['guests', 'Guests, service & others (deliveries and cabs go straight in)'], ['all', 'Everyone, including deliveries and cabs'], ['none', 'Nobody — guard decides']] }] },
     { legend: 'App & receipts', fields: [{ name: 'app_link', label: 'Kiraya Android app download link', hint: 'Sent to new tenants with their PIN' }, { name: 'receipt_footer', label: 'Footer on bills & receipts' }] },
   ].map((f) => fieldHtml(f, s)).join('')}<button class="btn primary block">Save settings</button></form></div>`);
-  $('#stf').onsubmit = async (e) => { e.preventDefault(); try { const r = await api('/api/settings', { method: 'PUT', body: readForm(e.target) }); STATE.business = r.business_name; STATE.advance = r.rent_in_advance !== '0'; STATE.dueDay = Number(r.default_due_day) || 25; toast('Settings saved'); } catch (err) { fail(err); } };
+  const tfs = $$('#stf fieldset').find((f) => f.querySelector('legend')?.textContent === 'Show to tenants');
+  tfs?.querySelector('legend').insertAdjacentHTML('afterend', '<p class="hint" style="margin-top:0">Ticked = tenants see it in their app. Not ticked = only you and your staff can use it, and tenants get no notifications for it. Rent, bills, payments, deposit, repairs and their profile are always shown.</p>');
+  $('#stf').onsubmit = async (e) => { e.preventDefault(); try { const body = readForm(e.target);
+      body.tenant_features = TENANT_FEATURE_LIST.map(([f]) => f).filter((f) => body['tf_' + f]).join(',');
+      for (const k of Object.keys(body)) if (k.startsWith('tf_')) delete body[k];
+      const r = await api('/api/settings', { method: 'PUT', body }); STATE.business = r.business_name; STATE.advance = r.rent_in_advance !== '0'; STATE.dueDay = Number(r.default_due_day) || 25; STATE.tenant_features = (r.tenant_features || '').split(',').filter(Boolean); toast('Settings saved'); } catch (err) { fail(err); } };
 }
 
 // ---------- staff & salaries ----------
@@ -1088,8 +1101,8 @@ let MY = null;
 async function loadMy() { MY = await api('/api/my'); return MY; }
 async function myHome() {
   const m = await loadMy();
-  setTop(m.business.name, { actions: '<button id="sosb" style="background:#c62828">SOS</button>' }); $('#sosb').onclick = raiseSos;
-  const notices = (await api('/api/notices').catch(() => [])).filter((n) => !n.read_by_me).slice(0, 3);
+  setTop(m.business.name, { actions: tf('sos') ? '<button id="sosb" style="background:#c62828">SOS</button>' : '' }); $('#sosb') && ($('#sosb').onclick = raiseSos);
+  const notices = tf('notices') ? (await api('/api/notices').catch(() => [])).filter((n) => !n.read_by_me).slice(0, 3) : [];
   const bal = m.ledger.balance; const last = m.ledger.bills[0];
   const pending = m.payments.filter((p) => p.status === 'pending');
   view(`<div class="stats"><div class="stat hero"><div class="k">Namaste ${esc(m.tenant.name.split(' ')[0])} · ${esc(m.tenant.unit_label)}</div>
@@ -1159,13 +1172,14 @@ const backTo = () => (STATE.user.role === 'tenant' ? 'community' : 'more');
 
 // ---------- tenant community hub ----------
 async function communityHub() {
-  setTop('Community', { actions: '<button id="sosb" style="background:#c62828">SOS</button>' }); $('#sosb').onclick = raiseSos;
-  const [notices, polls, posts] = await Promise.all([api('/api/notices').catch(() => []), api('/api/polls').catch(() => []), api('/api/posts').catch(() => [])]);
+  setTop(TENANT_TABS().find((t) => t[0] === 'community')[2], { actions: tf('sos') ? '<button id="sosb" style="background:#c62828">SOS</button>' : '' }); $('#sosb') && ($('#sosb').onclick = raiseSos);
+  const [notices, polls, posts] = await Promise.all([tf('notices') ? api('/api/notices').catch(() => []) : [], tf('polls') ? api('/api/polls').catch(() => []) : [], tf('board') ? api('/api/posts').catch(() => []) : []]);
   const unread = notices.filter((n) => !n.read_by_me).length; const openPolls = polls.filter((p) => !p.closed && !p.mine.length).length;
   const items = [['notices', '📢', 'Notice board', unread ? `${unread} new` : 'Notices from the owner'], ['polls', '🗳️', 'Polls', openPolls ? `${openPolls} waiting for your vote` : 'Vote on building matters'],
     ['bookings', '📅', 'Book hall & amenities', 'Banquet hall, terrace, guest room…'], ['helpers', '🧹', 'My daily help', 'Maid, cook, driver — entry code & attendance'],
     ['parking', '🚗', 'My parking', 'Your slot and vehicle'], ['board', '🏘️', 'Community board', `Lost & found, for sale, chat${posts.length ? ` · ${posts.filter((p) => p.status === 'open').length} posts` : ''}`],
-    ['repairs', '🔧', 'Repairs', 'Report a problem in your unit'], ['sos', '🚨', 'SOS', 'Emergency alarm to guard & owner']];
+    ['repairs', '🔧', 'Repairs', 'Report a problem in your unit'], ['sos', '🚨', 'SOS', 'Emergency alarm to guard & owner']]
+    .filter(([h]) => h === 'repairs' || tf({ notices: 'notices', polls: 'polls', bookings: 'bookings', helpers: 'helpers', parking: 'parking', board: 'board', sos: 'sos' }[h]));
   view(`<div class="card" style="padding:4px 14px"><ul class="list">${items.map(([h, ic, t, sub]) => `<li class="tap" onclick="go('${h}')"><div class="avatar">${ic}</div><div class="main"><div class="t">${t}</div><div class="s ${/new|waiting/.test(sub) ? 'red' : ''}">${sub}</div></div><span class="muted">›</span></li>`).join('')}</ul></div>`);
 }
 

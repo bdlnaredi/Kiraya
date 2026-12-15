@@ -350,6 +350,7 @@ const DEFAULT_SETTINGS = {
   receipt_footer: 'Thank you!',
   push_service_account: '', // Firebase service account JSON (never sent to the browser)
   visitor_approval: 'guests', // all | guests | none — whose entry the tenant must approve
+  tenant_features: '', // building features tenants can see, e.g. 'visitors,notices'. Empty = owner & staff only
 };
 
 function getSettings() {
@@ -363,4 +364,8 @@ function setSettings(obj) {
   tx(obj);
 }
 
-module.exports = { db, DATA_DIR, getSettings, setSettings, PERMS, PROFILE_COLS };
+/** Building features that can be hidden from tenants (owner & staff always have them). */
+const TENANT_FEATURES = ['visitors', 'notices', 'polls', 'board', 'bookings', 'helpers', 'parking', 'sos'];
+const tenantFeatureOn = (f) => (getSettings().tenant_features || '').split(',').includes(f);
+
+module.exports = { db, DATA_DIR, getSettings, setSettings, PERMS, PROFILE_COLS, TENANT_FEATURES, tenantFeatureOn };

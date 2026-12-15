@@ -1,7 +1,7 @@
 /* Gate & visitors: walk-in visitors and deliveries logged by guards, tenant approval,
  * passes issued in advance (one-time guests, or regular ones like maids and milkmen). */
 const crypto = require('crypto');
-const { db, getSettings } = require('./db');
+const { db, getSettings, tenantFeatureOn } = require('./db');
 const { notify } = require('./push');
 
 const KINDS = ['guest', 'delivery', 'cab', 'service', 'other'];
@@ -20,6 +20,7 @@ function register(app, { can, anyUser, wrap, unitLabel, saveImage, who }) {
     return unitId ? db.prepare('SELECT id, name, phone FROM tenants WHERE unit_id = ? AND active = 1').get(unitId) : null;
   }
   function needsApproval(kind) {
+    if (!tenantFeatureOn('visitors')) return false; // tenants can't see visitors yet, so they can't approve
     const a = getSettings().visitor_approval || 'guests';
     if (a === 'none') return false;
     if (a === 'all') return true;
@@ -109,7 +110,7 @@ function register(app, { can, anyUser, wrap, unitLabel, saveImage, who }) {
       p.unit_id, unitTenant(p.unit_id)?.id || p.tenant_id, p.id, saveImage(b.photo), who(req), now, str(b.note)).lastInsertRowid;
     db.prepare(`UPDATE passes SET uses = uses + 1, status = CASE WHEN regular = 1 THEN status ELSE 'used' END WHERE id = ?`).run(p.id);
     const tid = unitTenant(p.unit_id)?.id || p.tenant_id;
-    if (tid) notify({ tenants: [tid] }, { title: `🎫 ${p.name} has arrived`, body: 'Let in with your gate pass', path: 'visitors', channel: 'general' });
+    if (tid) notify({ tenants: [tid] }, { feature: 'visitors', title: `🎫 ${p.name} has arrived`, body: 'Let in with your gate pass', path: 'visitors', channel: 'general' });
     res.json({ id });
   }));
 
@@ -145,8 +146,8 @@ function register(app, { can, anyUser, wrap, unitLabel, saveImage, who }) {
       str(b.vehicle_no).toUpperCase(), unitId, t?.id || null, saveImage(b.photo), status, ask ? '' : (b.skip_approval ? `Guard (${who(req)})` : 'No approval needed'), who(req),
       status === 'inside' ? now : null, str(b.note)).lastInsertRowid;
     const who2 = `${str(b.name) || str(b.company)}${str(b.company) && str(b.name) ? ' · ' + str(b.company) : ''}`;
-    if (t && status === 'waiting') notify({ tenants: [t.id] }, { title: `🔔 ${who2} is at the gate`, body: 'Tap to Allow or Deny', path: 'visitors', channel: 'gate', tag: `v-${id}` });
-    else if (t) notify({ tenants: [t.id] }, { title: kind === 'delivery' ? (status === 'at_gate' ? `📦 ${who2}: parcel kept at the gate` : `🛵 ${who2} is coming up`) : `${who2} is coming up`, body: '', path: 'visitors', channel: 'general' });
+    if (t && status === 'waiting') notify({ tenants: [t.id] }, { feature: 'visitors', title: `🔔 ${who2} is at the gate`, body: 'Tap to Allow or Deny', path: 'visitors', channel: 'gate', tag: `v-${id}` });
+    else if (t) notify({ tenants: [t.id] }, { feature: 'visitors', title: kind === 'delivery' ? (status === 'at_gate' ? `📦 ${who2}: parcel kept at the gate` : `🛵 ${who2} is coming up`) : `${who2} is coming up`, body: '', path: 'visitors', channel: 'general' });
     res.json({ id, status, tenant: t ? { name: t.name, phone: t.phone } : null });
   }));
 
@@ -163,9 +164,9 @@ function register(app, { can, anyUser, wrap, unitLabel, saveImage, who }) {
         if (v.status !== 'waiting') throw new Error(`Already ${v.status === 'denied' ? 'denied' : 'let in'} by ${v.decided_by}`);
         if (a === 'allow') db.prepare("UPDATE visitors SET status = ?, decided_by = ?, entry_at = ? WHERE id = ?").run(v.kind === 'delivery' && req.body?.leave_at_gate ? 'at_gate' : 'inside', by, now, v.id);
         else db.prepare("UPDATE visitors SET status = 'denied', decided_by = ?, exit_at = ? WHERE id = ?").run(by, now, v.id);
-        if (u.role === 'tenant') notify({ perms: ['gate'], owner: false }, { title: a === 'allow' ? `✅ Let in: ${v.name}` : `⛔ Don't let in: ${v.name}`, body: `${unitLabel(v.unit_id)} · ${by}`, path: 'gate', channel: 'gate' });
+        if (u.role === 'tenant') notify({ perms: ['gate'], owner: false }, { feature: 'visitors', title: a === 'allow' ? `✅ Let in: ${v.name}` : `⛔ Don't let in: ${v.name}`, body: `${unitLabel(v.unit_id)} · ${by}`, path: 'gate', channel: 'gate' });
       } else if (a === 'leave_at_gate') {
-        if (u.role === 'tenant') notify({ perms: ['gate'] }, { title: `📦 Keep at gate: ${v.name}`, body: `${unitLabel(v.unit_id)} · ${by}`, path: 'gate', channel: 'gate' });
+        if (u.role === 'tenant') notify({ perms: ['gate'] }, { feature: 'visitors', title: `📦 Keep at gate: ${v.name}`, body: `${unitLabel(v.unit_id)} · ${by}`, path: 'gate', channel: 'gate' });
         db.prepare("UPDATE visitors SET status = 'at_gate', decided_by = ?, entry_at = COALESCE(entry_at, ?) WHERE id = ?").run(by, now, v.id);
       } else if (a === 'collected') {
         if (v.status !== 'at_gate') throw new Error('Nothing waiting at the gate');

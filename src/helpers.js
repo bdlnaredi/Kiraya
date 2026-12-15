@@ -101,7 +101,7 @@ function register(app, { owner, anyUser, wrap, saveImage, unitLabel }) {
       if (open) throw new Error(`${h.name} is already inside since ${open.in_at.slice(11)}`);
       db.prepare('INSERT INTO helper_attendance (helper_id, date, in_at, guard) VALUES (?,?,?,?)').run(h.id, t.slice(0, 10), t, who(u));
       const tenants = db.prepare('SELECT t.id FROM tenants t JOIN helper_units x ON x.unit_id = t.unit_id WHERE x.helper_id = ? AND t.active = 1').all(h.id).map((r) => r.id);
-      notify({ tenants }, { title: `${h.kind === 'Maid' ? '🧹' : '👤'} ${h.name} came in`, body: `${h.kind} · ${t.slice(11)}`, path: 'helpers', channel: 'general' });
+      notify({ tenants }, { feature: 'helpers', title: `${h.kind === 'Maid' ? '🧹' : '👤'} ${h.name} came in`, body: `${h.kind} · ${t.slice(11)}`, path: 'helpers', channel: 'general' });
     } else {
       if (!open) throw new Error(`${h.name} is not inside`);
       db.prepare('UPDATE helper_attendance SET out_at = ? WHERE id = ?').run(t, open.id);

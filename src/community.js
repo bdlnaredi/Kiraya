@@ -33,7 +33,7 @@ function register(app, { owner, anyUser, wrap, saveImage, unitLabel }) {
     mustManage(req.user); const b = req.body || {};
     if (!str(b.title)) throw new Error('Write a title');
     const id = db.prepare('INSERT INTO notices (title, body, photo, pinned, created_by) VALUES (?,?,?,?,?)').run(str(b.title), str(b.body), saveImage(b.photo), b.pinned ? 1 : 0, byName(req.user)).lastInsertRowid;
-    notify({ tenants: 'all', allStaff: true, except: req.user.id }, { title: `📢 ${str(b.title)}`, body: str(b.body).slice(0, 200), path: 'notices', channel: 'general' });
+    notify({ tenants: 'all', allStaff: true, except: req.user.id }, { feature: 'notices', title: `📢 ${str(b.title)}`, body: str(b.body).slice(0, 200), path: 'notices', channel: 'general' });
     res.json({ id });
   }));
   app.post('/api/notices/read', anyUser, wrap((req, res) => {
@@ -66,7 +66,7 @@ function register(app, { owner, anyUser, wrap, saveImage, unitLabel }) {
     const closes = str(b.closes_at).replace('T', ' ').slice(0, 16) || null;
     const id = db.prepare('INSERT INTO polls (question, options, multi, anonymous, closes_at, created_by) VALUES (?,?,?,?,?,?)')
       .run(str(b.question), JSON.stringify(opts.slice(0, 10)), b.multi ? 1 : 0, b.anonymous ? 1 : 0, closes, byName(req.user)).lastInsertRowid;
-    notify({ tenants: 'all', except: req.user.id }, { title: '🗳️ New poll', body: str(b.question), path: 'polls', channel: 'general' });
+    notify({ tenants: 'all', except: req.user.id }, { feature: 'polls', title: '🗳️ New poll', body: str(b.question), path: 'polls', channel: 'general' });
     res.json({ id });
   }));
   app.post('/api/polls/:id/vote', anyUser, wrap((req, res) => {
@@ -102,14 +102,14 @@ function register(app, { owner, anyUser, wrap, saveImage, unitLabel }) {
     const kind = POST_KINDS.includes(b.kind) ? b.kind : 'general';
     const id = db.prepare('INSERT INTO posts (user_id, author, unit_label, kind, text, photo) VALUES (?,?,?,?,?,?)')
       .run(req.user.id, byName(req.user), myUnit(req.user).label, kind, str(b.text).slice(0, 2000), saveImage(b.photo)).lastInsertRowid;
-    if (kind === 'lost' || kind === 'found') notify({ tenants: 'all', allStaff: true, except: req.user.id }, { title: kind === 'lost' ? '🔎 Lost' : '📦 Found', body: str(b.text).slice(0, 160), path: 'community', channel: 'general' });
+    if (kind === 'lost' || kind === 'found') notify({ tenants: 'all', allStaff: true, except: req.user.id }, { feature: 'board', title: kind === 'lost' ? '🔎 Lost' : '📦 Found', body: str(b.text).slice(0, 160), path: 'community', channel: 'general' });
     res.json({ id });
   }));
   app.post('/api/posts/:id/comments', anyUser, wrap((req, res) => {
     const p = db.prepare('SELECT * FROM posts WHERE id = ?').get(req.params.id); if (!p) throw new Error('Post not found');
     if (!str(req.body.text)) throw new Error('Write something');
     db.prepare('INSERT INTO post_comments (post_id, user_id, author, text) VALUES (?,?,?,?)').run(p.id, req.user.id, `${byName(req.user)}${req.user.role === 'tenant' ? ' · ' + myUnit(req.user).label : ''}`, str(req.body.text).slice(0, 1000));
-    if (p.user_id && p.user_id !== req.user.id) notify({ users: [p.user_id] }, { title: `💬 ${byName(req.user)} replied`, body: str(req.body.text).slice(0, 160), path: `post/${p.id}`, channel: 'general' });
+    if (p.user_id && p.user_id !== req.user.id) notify({ users: [p.user_id] }, { feature: 'board', title: `💬 ${byName(req.user)} replied`, body: str(req.body.text).slice(0, 160), path: `post/${p.id}`, channel: 'general' });
     res.json({ ok: true });
   }));
   app.post('/api/posts/:id/close', anyUser, wrap((req, res) => {
@@ -131,7 +131,7 @@ function register(app, { owner, anyUser, wrap, saveImage, unitLabel }) {
     if (recent) return res.json({ id: recent.id, again: true });
     const unit = myUnit(u);
     const id = db.prepare('INSERT INTO sos (user_id, name, phone, unit_id, kind, note) VALUES (?,?,?,?,?,?)').run(u.id, u.name, u.phone, unit.unit_id, kind, str(req.body.note)).lastInsertRowid;
-    notify({ owner: true, allStaff: true, except: u.id }, { title: `🚨 SOS — ${kind}`, body: `${u.name} · ${unit.label}${str(req.body.note) ? ' · ' + str(req.body.note) : ''} · ${u.phone}`, path: 'sos', channel: 'sos', tag: `sos-${id}` });
+    notify({ owner: true, allStaff: true, except: u.id }, { feature: 'sos', title: `🚨 SOS — ${kind}`, body: `${u.name} · ${unit.label}${str(req.body.note) ? ' · ' + str(req.body.note) : ''} · ${u.phone}`, path: 'sos', channel: 'sos', tag: `sos-${id}` });
     res.json({ id });
   }));
   app.get('/api/sos', anyUser, (req, res) => {
@@ -148,8 +148,8 @@ function register(app, { owner, anyUser, wrap, saveImage, unitLabel }) {
       if (!sosResponder(u)) throw new Error('Not allowed');
       if (!s.acked_by) {
         db.prepare("UPDATE sos SET status = 'acked', acked_by = ?, acked_at = strftime('%Y-%m-%d %H:%M','now','localtime') WHERE id = ?").run(by, s.id);
-        notify({ users: [s.user_id] }, { title: '🚨 Help is coming', body: `${by} is on the way`, path: '', channel: 'sos' });
-        notify({ owner: true, allStaff: true, except: u.id }, { title: `SOS taken by ${by}`, body: `${s.name} · ${s.kind}`, path: 'sos', channel: 'general', tag: `sos-${s.id}` });
+        notify({ users: [s.user_id] }, { feature: 'sos', title: '🚨 Help is coming', body: `${by} is on the way`, path: '', channel: 'sos' });
+        notify({ owner: true, allStaff: true, except: u.id }, { feature: 'sos', title: `SOS taken by ${by}`, body: `${s.name} · ${s.kind}`, path: 'sos', channel: 'general', tag: `sos-${s.id}` });
       }
     } else if (req.params.action === 'resolve') {
       if (!(sosResponder(u) || s.user_id === u.id)) throw new Error('Not allowed');
