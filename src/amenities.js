@@ -12,7 +12,7 @@ const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.g
 const nowHm = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
 const r2 = (n) => Math.round(n * 100) / 100;
 
-function register(app, { owner, anyUser, can, wrap, unitLabel }) {
+function register(app, { owner, anyUser, can, wrap, unitLabel, tenantOk }) {
   const manager = (u) => u.role === 'owner' || (u.role === 'staff' && u.perms.includes('tenants'));
   const who = (u) => (u.role === 'owner' ? 'Owner' : u.name);
   const A_FIELDS = ['name', 'description', 'open_from', 'open_to', 'charge', 'charge_per', 'deposit', 'needs_approval', 'max_hours', 'active', 'rules'];
@@ -131,6 +131,7 @@ function register(app, { owner, anyUser, can, wrap, unitLabel }) {
   // ---------- one-off charges on a tenant's account ----------
   app.post('/api/tenants/:id/charges', can('rent'), wrap((req, res) => {
     const b = req.body || {}; if (!(num(b.amount) > 0)) throw new Error('Enter the amount');
+    if (!tenantOk(req.user, req.params.id)) throw new Error('Tenant not found');
     if (!str(b.note)) throw new Error('Write what it is for');
     const id = db.prepare("INSERT INTO charges (tenant_id, date, amount, note, source) VALUES (?,?,?,?,'manual')").run(req.params.id, day(b.date) || today(), num(b.amount), str(b.note)).lastInsertRowid;
     notify({ tenants: [Number(req.params.id)] }, { title: 'New charge on your account', body: `${str(b.note)} · ₹${num(b.amount)}`, path: 'bills', channel: 'general' });

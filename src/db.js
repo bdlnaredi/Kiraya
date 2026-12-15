@@ -321,7 +321,26 @@ CREATE TABLE IF NOT EXISTS charges (
   source TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')));
 `);
 
+// ---------- unit owners (flats/shops in the building owned by other people) ----------
+db.exec(`CREATE TABLE IF NOT EXISTS landlords (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT DEFAULT '', email TEXT DEFAULT '', upi_id TEXT DEFAULT '', upi_name TEXT DEFAULT '',
+  address TEXT DEFAULT '', notes TEXT DEFAULT '', active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now','localtime')))`);
+addColumn('units', 'landlord_id', 'INTEGER REFERENCES landlords(id) ON DELETE SET NULL');
+if (!db.prepare("SELECT sql FROM sqlite_master WHERE name = 'users'").get().sql.includes("'landlord'")) {
+  db.pragma('foreign_keys = OFF');
+  db.exec(`BEGIN;
+    CREATE TABLE users_new (id INTEGER PRIMARY KEY, role TEXT NOT NULL CHECK (role IN ('owner','tenant','staff','landlord')), name TEXT NOT NULL,
+      phone TEXT NOT NULL UNIQUE, pass_hash TEXT NOT NULL, tenant_id INTEGER REFERENCES tenants(id) ON DELETE CASCADE,
+      staff_id INTEGER REFERENCES staff(id) ON DELETE CASCADE, landlord_id INTEGER REFERENCES landlords(id) ON DELETE CASCADE,
+      created_at TEXT DEFAULT (datetime('now','localtime')));
+    INSERT INTO users_new (id, role, name, phone, pass_hash, tenant_id, staff_id, created_at) SELECT id, role, name, phone, pass_hash, tenant_id, staff_id, created_at FROM users;
+    DROP TABLE users; ALTER TABLE users_new RENAME TO users; COMMIT;`);
+  db.pragma('foreign_keys = ON');
+}
+
 const PERMS = ['rent', 'tenants', 'repairs', 'salary', 'expenses', 'gate'];
+/** What a unit owner may do — always limited to their own units. */
+const LANDLORD_PERMS = ['rent', 'tenants', 'repairs', 'expenses'];
 
 const DEFAULT_SETTINGS = {
   business_name: 'My Rentals',
@@ -368,4 +387,4 @@ function setSettings(obj) {
 const TENANT_FEATURES = ['visitors', 'notices', 'polls', 'board', 'bookings', 'helpers', 'parking', 'sos'];
 const tenantFeatureOn = (f) => (getSettings().tenant_features || '').split(',').includes(f);
 
-module.exports = { db, DATA_DIR, getSettings, setSettings, PERMS, PROFILE_COLS, TENANT_FEATURES, tenantFeatureOn };
+module.exports = { db, DATA_DIR, getSettings, setSettings, PERMS, LANDLORD_PERMS, PROFILE_COLS, TENANT_FEATURES, tenantFeatureOn };

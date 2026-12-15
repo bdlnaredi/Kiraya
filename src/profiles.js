@@ -35,6 +35,11 @@ function allowed(user, type, id, what) {
   if (user.role === 'owner') return true;
   const P = user.perms || [];
   if (user.role === 'tenant') return type === 'tenant' && user.tenant_id === id && ['view', 'docs', 'edit'].includes(what);
+  if (user.role === 'landlord') { // unit owner: only tenants living in their units
+    if (type !== 'tenant') return false;
+    const t = db.prepare('SELECT unit_id FROM tenants WHERE id = ?').get(id);
+    return !!t && (user.units || []).includes(t.unit_id);
+  }
   if (user.role === 'staff') {
     if (type === 'staff' && user.staff_id === id) return ['view', 'docs'].includes(what);
     if (type === 'tenant') return P.includes('tenants') || (what === 'view' && P.includes('rent'));

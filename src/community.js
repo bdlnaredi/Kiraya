@@ -11,7 +11,7 @@ function register(app, { owner, anyUser, wrap, saveImage, unitLabel }) {
   const mustManage = (u) => { if (!manager(u)) throw new Error('You are not allowed to do this. Ask the owner.'); };
   const byName = (u) => (u.role === 'owner' ? 'Owner' : u.name);
   function myUnit(u) {
-    if (u.role !== 'tenant') return { unit_id: null, label: u.role === 'owner' ? 'Owner' : 'Staff' };
+    if (u.role !== 'tenant') return { unit_id: null, label: u.role === 'owner' ? 'Owner' : u.role === 'landlord' ? 'Unit owner' : 'Staff' };
     const t = db.prepare('SELECT unit_id FROM tenants WHERE id = ?').get(u.tenant_id);
     return { unit_id: t?.unit_id || null, label: unitLabel(t?.unit_id) };
   }
