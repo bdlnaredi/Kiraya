@@ -16,6 +16,7 @@ const PUSH = require('./push');
 const COMM = require('./community');
 const HELP = require('./helpers');
 const AMEN = require('./amenities');
+const LIST = require('./listings');
 const { notify } = PUSH;
 
 const app = express();
@@ -236,7 +237,7 @@ app.get('/api/dashboard', staffOrOwner, (req, res) => {
     open_tickets: db.prepare(`SELECT k.*, t.name AS tenant_name FROM tickets k LEFT JOIN tenants t ON t.id = k.tenant_id WHERE k.status IN ('open','in_progress')${ku.sql} ORDER BY CASE k.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, k.created_at`).all(...ku.args)
       .map((k) => ({ ...k, unit_label: unitLabel(k.unit_id) })),
     expiring: tenants.filter((t) => t.agreement_end && t.agreement_end <= in30).map((t) => ({ id: t.id, name: t.name, unit_label: t.unit_label, agreement_end: t.agreement_end })),
-    vacant: db.prepare(`SELECT u.*, p.name AS pname FROM units u JOIN properties p ON p.id=u.property_id WHERE u.id NOT IN (SELECT unit_id FROM tenants WHERE active=1 AND unit_id IS NOT NULL)${uu.sql}`).all(...uu.args),
+    vacant: db.prepare(`SELECT u.*, p.name AS pname, (SELECT file FROM unit_photos ph WHERE ph.unit_id = u.id ORDER BY sort, id LIMIT 1) AS cover, (SELECT COUNT(*) FROM unit_photos ph WHERE ph.unit_id = u.id) AS photo_count FROM units u JOIN properties p ON p.id=u.property_id WHERE u.id NOT IN (SELECT unit_id FROM tenants WHERE active=1 AND unit_id IS NOT NULL)${uu.sql}`).all(...uu.args),
     readings_pending: db.prepare(`SELECT COUNT(*) c FROM bills b JOIN tenants t ON t.id = b.tenant_id WHERE b.period = ? AND b.elec_rate > 0 AND b.elec_curr IS NULL${tu.sql}`).get(ap, ...tu.args).c,
     readings_period: ap, usage_period: B.usagePeriod(ap),
     rent_in_advance: B.isAdvance(),
@@ -549,7 +550,7 @@ app.post('/api/tickets/:id/comments', anyUser, wrap((req, res) => {
 }));
 app.get('/uploads/:file', anyUser, (req, res) => {
   const f = path.basename(req.params.file);
-  const prof = PR.canOpenFile(req.user, f) ?? canOpenVisitorPhoto(req.user, f); // profile, ID and visitor photos have their own rules
+  const prof = PR.canOpenFile(req.user, f) ?? canOpenVisitorPhoto(req.user, f) ?? canOpenUnitPhoto(req.user, f); // profile, ID and visitor photos have their own rules
   if (prof === false) return res.status(404).end();
   if (prof === true) return res.set('Cache-Control', 'private, max-age=86400').sendFile(path.join(UPLOADS, f), (e) => e && res.status(404).end());
   if (req.user.role === 'staff' && !req.user.perms.includes('repairs')) return res.status(404).end();
@@ -580,6 +581,7 @@ PUSH.register(app, { owner, anyUser, wrap });
 COMM.register(app, { owner, anyUser, wrap, saveImage, unitLabel });
 HELP.register(app, { owner, anyUser, wrap, saveImage, unitLabel });
 AMEN.register(app, { owner, anyUser, can, wrap, unitLabel, tenantOk });
+const canOpenUnitPhoto = LIST.register(app, { anyUser, wrap, saveImage });
 
 // ---------- profiles & verification ----------
 const profileType = (req) => { if (!['tenant', 'staff'].includes(req.params.type)) throw new Error('Unknown profile'); return req.params.type; };

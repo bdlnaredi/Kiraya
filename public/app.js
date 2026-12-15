@@ -154,10 +154,10 @@ const OWNER_TABS = (dot) => [['', '🏠', 'Home'], can('rent', 'tenants') && ['t
 /** Is this building feature turned on for me? Owner & staff always; tenants only when the owner switched it on. */
 const tf = (f) => STATE.user?.role !== 'tenant' || (STATE.tenant_features || []).includes(f);
 const TENANT_FEATURE_LIST = [['visitors', '🚪 Visitors & gate passes', 'Allow/deny at the gate, passes in advance, visitor history'], ['notices', '📢 Notice board', ''], ['polls', '🗳️ Polls', ''],
-  ['board', '🏘️ Community board', 'Lost & found, for sale, chat'], ['bookings', '📅 Hall & amenity booking', ''], ['helpers', '🧹 Daily help', 'Add maid/cook, codes, attendance'], ['parking', '🚗 Parking', 'Their slot and vehicle'], ['sos', '🚨 SOS button', '']];
-const TENANT_TABS = () => [['', '🏠', 'Home'], ['bills', '🧾', 'Bills'], tf('visitors') && ['visitors', '🚪', 'Visitors'], ...[tf('notices') || tf('polls') || tf('board') || tf('bookings') || tf('helpers') || tf('parking') ? ['community', '🏘️', 'Community'] : ['community', '🔧', 'Repairs']], ['account', '👤', 'Account']].filter(Boolean);
+  ['board', '🏘️ Community board', 'Lost & found, for sale, chat'], ['vacancies', '🏠 To-let (vacant units)', 'Photos of empty units, so tenants can refer friends'], ['bookings', '📅 Hall & amenity booking', ''], ['helpers', '🧹 Daily help', 'Add maid/cook, codes, attendance'], ['parking', '🚗 Parking', 'Their slot and vehicle'], ['sos', '🚨 SOS button', '']];
+const TENANT_TABS = () => [['', '🏠', 'Home'], ['bills', '🧾', 'Bills'], tf('visitors') && ['visitors', '🚪', 'Visitors'], ...[tf('notices') || tf('polls') || tf('board') || tf('bookings') || tf('helpers') || tf('parking') || tf('vacancies') ? ['community', '🏘️', 'Community'] : ['community', '🔧', 'Repairs']], ['account', '👤', 'Account']].filter(Boolean);
 let DOTS = { pay: 0, rep: 0, gate: 0 };
-const SHARED_ROUTES = { notices: noticesPage, polls: pollsPage, board: boardPage, post: postPage, bookings: bookingsPage, helpers: helpersPage, parking: parkingPage, sos: sosPage };
+const SHARED_ROUTES = { vacancies: vacanciesPage, unit: unitListingPage, notices: noticesPage, polls: pollsPage, board: boardPage, post: postPage, bookings: bookingsPage, helpers: helpersPage, parking: parkingPage, sos: sosPage };
 const OWNER_ROUTES = { ...SHARED_ROUTES, owners: landlordsPage, push: pushPage, gate: gatePage, visitors: visitorLogPage, staff: staffPage, member: memberPage, backup: backupPage, '': ownerHome, tenants: tenantsPage, tenant: tenantPage, bills: billsPage, payments: paymentsPage, repairs: repairsPage, ticket: ticketPage, more: morePage, properties: propertiesPage, expenses: expensesPage, reports: reportsPage, reminders: remindersPage, settings: settingsPage };
 const TENANT_ROUTES = { ...SHARED_ROUTES, community: communityHub, visitors: myVisitors, '': myHome, bills: myBills, repairs: myRepairs, ticket: ticketPage, account: myAccount };
 
@@ -250,7 +250,7 @@ async function ownerHome() {
     ${verifyCard(d)}
     ${depositCard(d)}
     ${salaryCard(d)}
-    ${d.vacant.length ? `<div class="card"><h2>Vacant units</h2><ul class="list">${d.vacant.map((u) => `<li><div class="main"><div class="t">${esc(u.pname)} – ${esc(u.name)}</div><div class="s">Rent ${rs(u.rent)}</div></div><button class="btn small" data-addt="${u.id}">Add tenant</button></li>`).join('')}</ul></div>` : ''}
+    ${d.vacant.length ? `<div class="card"><h2>Vacant units <a class="btn small" href="#vacancies">📸 Photos & share</a></h2><ul class="list">${d.vacant.map((u) => `<li><a href="#unit/${u.id}" class="avatar" style="border-radius:10px;text-decoration:none">${u.cover ? `<img src="/uploads/${esc(u.cover)}" alt="">` : '📷'}</a><div class="main"><div class="t">${esc(u.pname)} – ${esc(u.name)}</div><div class="s">Rent ${rs(u.rent)} · ${u.photo_count ? u.photo_count + ' photos' : '<a href="#unit/' + u.id + '">add photos</a>'}</div></div>${can('tenants') ? `<button class="btn small" data-addt="${u.id}">Add tenant</button>` : ''}</li>`).join('')}</ul></div>` : ''}
   `);
   $('#gen') && ($('#gen').onclick = async () => { const r = await api('/api/bills/generate', { body: {} }).catch(fail); if (r) { toast(`${r.created} bills made`); route(); } });
   $$('[data-conf]').forEach((b) => (b.onclick = async () => { await api(`/api/payments/${b.dataset.conf}/confirm`, { method: 'POST' }).catch(fail); toast('Payment confirmed'); route(); }));
@@ -575,7 +575,7 @@ async function ticketPage(id) {
 function morePage() {
   setTop('More');
   view(`<div class="card" style="padding:4px 14px"><ul class="list">
-    ${[isOwner() && ['properties', '🏢', 'Buildings & units', 'Add rooms, flats, shops'], isOwner() && ['owners', '🔑', 'Unit owners', 'Other owners of flats/shops — their own login & UPI'], can('salary') && ['staff', '🧑‍🔧', 'Staff & salaries', 'Guards, sweepers, manager — logins and pay'],
+    ${[isOwner() && ['properties', '🏢', 'Buildings & units', 'Add rooms, flats, shops'], isOwner() && ['owners', '🔑', 'Unit owners', 'Other owners of flats/shops — their own login & UPI'], can('tenants', 'rent') && ['vacancies', '📸', 'Vacant units & photos', 'Photos, details, To-let brochure to share'], can('salary') && ['staff', '🧑‍🔧', 'Staff & salaries', 'Guards, sweepers, manager — logins and pay'],
       can('expenses', 'salary') && ['expenses', '🧰', 'Expenses', can('expenses') ? 'Repairs, tax, bills you pay' : 'Salaries paid'], (isOwner() || isLandlord()) && ['reports', '📊', 'Reports', 'Month-wise income vs spend'],
       can('gate') && ['gate', '🛡️', 'Gate', 'Log visitors & deliveries, check passes'], can('gate') && ['visitors', '🚪', 'Visitor log & passes', 'Who came, when, and passes issued'],
       can('rent') && ['reminders', '📣', 'Send reminders', 'WhatsApp / SMS / app notification to everyone with dues'],
@@ -583,13 +583,13 @@ function morePage() {
       ['bookings', '📅', 'Hall & amenity booking', 'Banquet hall, terrace, guest room…'], ['board', '🏘️', 'Community board', 'Lost & found, for sale, chat'],
       can('gate') && ['helpers', '🧹', 'Daily help', 'Maids, cooks, drivers — codes and attendance'], ['parking', '🚗', 'Parking', 'Slots, vehicles, find a vehicle'],
       ['sos', '🚨', 'SOS alerts', 'Emergencies raised — and raise one']]), isOwner() && ['push', '🔔', 'Push notifications', 'Alerts on phones even when the app is closed'], isOwner() && ['backup', '☁️', 'Google Drive backup', 'Automatic backups and restore'], isOwner() && ['settings', '⚙️', 'Settings', 'UPI, due date, late fee, electricity rate']]
-      .filter(Boolean).map((x) => { const f = { notices: 'notices', polls: 'polls', bookings: 'bookings', board: 'board', helpers: 'helpers', parking: 'parking', sos: 'sos', visitors: 'visitors' }[x[0]];
+      .filter(Boolean).map((x) => { const f = { notices: 'notices', polls: 'polls', bookings: 'bookings', board: 'board', helpers: 'helpers', parking: 'parking', sos: 'sos', visitors: 'visitors', vacancies: 'vacancies' }[x[0]];
         return f && !(STATE.tenant_features || []).includes(f) ? [x[0], x[1], x[2], x[3] + ' · 🔒 hidden from tenants'] : x; }).map(([h, ic, t, s]) => `<li class="tap" onclick="go('${h}')"><div class="avatar">${ic}</div><div class="main"><div class="t">${t}</div><div class="s">${s}</div></div><span class="muted">›</span></li>`).join('')}</ul></div>
     ${isOwner() ? `<div class="card"><h2>Export & backup</h2><div class="actions">
       <a class="btn small" href="/api/export/payments">Payments CSV</a><a class="btn small" href="/api/export/bills">Bills CSV</a><a class="btn small" href="/api/export/expenses">Expenses CSV</a><a class="btn small" href="/api/export/tenants">Tenants CSV</a>
       <a class="btn small" href="/api/backup">Download full backup</a></div><p class="hint">The backup file (.zip) has all data and repair photos. For automatic backups use Google Drive backup.</p></div>` : ''}
-    <div class="card"><div class="actions"><button class="btn" id="pw">Change password</button><button class="btn danger" id="lo">Log out</button></div></div>`);
-  $('#pw').onclick = changePassword; $('#lo').onclick = logout;
+    ${appUpdateCard()}<div class="card"><div class="actions"><button class="btn" id="pw">Change password</button><button class="btn danger" id="lo">Log out</button></div></div>`);
+  $('#pw').onclick = changePassword; $('#lo').onclick = logout; bindAppUpdate();
 }
 function changePassword() {
   formModal({ title: 'Change password / PIN', fields: [{ name: 'old', label: 'Current', type: 'password', req: true }, { name: 'new', label: 'New', type: 'password', req: true }],
@@ -1219,7 +1219,7 @@ async function myAccount() {
   view(`<div id="pfbox" class="loading">Loading…</div><div class="card"><h2>Rent & deposit</h2><dl class="kv"><dt>Name</dt><dd>${esc(t.name)}</dd><dt>Mobile</dt><dd>${esc(t.phone)}</dd><dt>Unit</dt><dd>${esc(t.unit_label)}</dd><dt>Moved in</dt><dd>${niceDate(t.move_in) || '—'}</dd>
     <dt>Rent</dt><dd>${rs(t.rent)} / month, ${dueText(t.due_day || m.business.default_due_day, m.business.rent_in_advance)}</dd>${depRows(m.deposit)}
     <dt>Agreement</dt><dd>${niceDate(t.agreement_start) || '—'} → ${niceDate(t.agreement_end) || '—'}</dd></dl></div>
-    <div class="card"><div class="actions"><button class="btn" id="pw">Change PIN</button><button class="btn danger" id="lo">Log out</button></div></div>`);
+    ${appUpdateCard()}<div class="card"><div class="actions"><button class="btn" id="pw">Change PIN</button><button class="btn danger" id="lo">Log out</button></div></div>`); bindAppUpdate();
   $('#pw').onclick = changePassword; $('#lo').onclick = logout;
   profileView('tenant', STATE.user.tenant_id, $('#pfbox'), () => myAccount());
 }
@@ -1236,8 +1236,8 @@ async function communityHub() {
   const items = [['notices', '📢', 'Notice board', unread ? `${unread} new` : 'Notices from the owner'], ['polls', '🗳️', 'Polls', openPolls ? `${openPolls} waiting for your vote` : 'Vote on building matters'],
     ['bookings', '📅', 'Book hall & amenities', 'Banquet hall, terrace, guest room…'], ['helpers', '🧹', 'My daily help', 'Maid, cook, driver — entry code & attendance'],
     ['parking', '🚗', 'My parking', 'Your slot and vehicle'], ['board', '🏘️', 'Community board', `Lost & found, for sale, chat${posts.length ? ` · ${posts.filter((p) => p.status === 'open').length} posts` : ''}`],
-    ['repairs', '🔧', 'Repairs', 'Report a problem in your unit'], ['sos', '🚨', 'SOS', 'Emergency alarm to guard & owner']]
-    .filter(([h]) => h === 'repairs' || tf({ notices: 'notices', polls: 'polls', bookings: 'bookings', helpers: 'helpers', parking: 'parking', board: 'board', sos: 'sos' }[h]));
+    ['vacancies', '🏠', 'To-let in the building', 'Empty units — share with friends'], ['repairs', '🔧', 'Repairs', 'Report a problem in your unit'], ['sos', '🚨', 'SOS', 'Emergency alarm to guard & owner']]
+    .filter(([h]) => h === 'repairs' || tf({ notices: 'notices', polls: 'polls', bookings: 'bookings', helpers: 'helpers', parking: 'parking', board: 'board', sos: 'sos', vacancies: 'vacancies' }[h]));
   view(`<div class="card" style="padding:4px 14px"><ul class="list">${items.map(([h, ic, t, sub]) => `<li class="tap" onclick="go('${h}')"><div class="avatar">${ic}</div><div class="main"><div class="t">${t}</div><div class="s ${/new|waiting/.test(sub) ? 'red' : ''}">${sub}</div></div><span class="muted">›</span></li>`).join('')}</ul></div>`);
 }
 
@@ -1546,6 +1546,100 @@ function registerPush() {
   api('/api/push/register', { body: { token } }).then(() => { try { localStorage.setItem('kiraya_push', key); } catch { /* ignore */ } }).catch(() => {});
 }
 
+
+// ---------- vacant units: photos, details, To-let brochure ----------
+const listingTitle = (v) => `${v.kind ? v.kind + ' · ' : ''}${v.pname} – ${v.name}`;
+const listingChips = (v) => [v.size_sqft ? `${v.size_sqft} sq ft` : '', v.floor ? `Floor: ${v.floor}` : '', v.furnishing, v.available_from && v.available_from > todayStr() ? `From ${niceDate(v.available_from)}` : 'Available now'].filter(Boolean);
+function shareListing(v) {
+  const text = [`🏠 *TO LET* — ${listingTitle(v)}`, `Rent ${rs(v.rent)}/month${v.deposit ? ` · Deposit ${rs(v.deposit)}` : ''}`, listingChips(v).join(' · '),
+    v.features ? `Features: ${v.features}` : '', v.preferred ? `Preferred: ${v.preferred}` : '', v.listing_desc || '', v.address ? `Address: ${v.pname}, ${v.address}` : '',
+    `Contact: ${v.contact.name}${v.contact.phone ? ' ' + v.contact.phone : ''}`].filter(Boolean).join('\n');
+  window.open(`https://wa.me/?text=${encodeURIComponent(text)}`, '_blank');
+}
+function photoViewer(photos, start) {
+  let i = start || 0;
+  const draw = () => {
+    const p = photos[i];
+    const s = openModal(`<div style="position:relative;margin:-18px -16px 0;background:#000;border-radius:18px 18px 0 0;text-align:center">
+      <img src="/uploads/${esc(p.file)}" alt="" style="max-width:100%;max-height:70vh;display:block;margin:0 auto">
+      ${photos.length > 1 ? `<button class="icon-btn" id="pv" style="position:absolute;left:4px;top:45%;color:#fff;font-size:32px">‹</button><button class="icon-btn" id="nx" style="position:absolute;right:4px;top:45%;color:#fff;font-size:32px">›</button>` : ''}</div>
+      <div class="row" style="margin-top:10px"><div class="grow" style="flex:1">${esc(p.caption || '')}</div><span class="muted">${i + 1} / ${photos.length}</span></div>
+      <div class="actions"><button class="btn primary block" onclick="closeModal()">Close</button></div>`);
+    $('#pv', s) && ($('#pv', s).onclick = () => { i = (i - 1 + photos.length) % photos.length; draw(); });
+    $('#nx', s) && ($('#nx', s).onclick = () => { i = (i + 1) % photos.length; draw(); });
+  };
+  draw();
+}
+async function vacanciesPage() {
+  const tenant = STATE.user.role === 'tenant';
+  setTop(tenant ? 'To-let in the building' : 'Vacant units & photos', { back: tenant ? 'community' : 'more' });
+  const list = await api('/api/vacancies');
+  view(`${tenant ? '<p class="hint" style="margin-top:0">Know someone looking for a place? Share these with them.</p>' : '<p class="hint" style="margin-top:0">Add photos and details for each empty unit, then share the To-let brochure (photos included) on WhatsApp.</p>'}
+    ${list.map((v) => `<div class="card" style="padding:0;overflow:hidden">
+      ${v.cover ? `<img src="/uploads/${esc(v.cover)}" alt="" data-pv="${v.id}" style="width:100%;height:210px;object-fit:cover;display:block;cursor:pointer">`
+        : `<div style="height:110px;display:grid;place-items:center;background:var(--bg);color:var(--muted)">${v.can_manage ? '📷 No photos yet' : 'No photos'}</div>`}
+      ${v.photos.length > 1 ? `<div style="display:flex;gap:6px;overflow-x:auto;padding:6px 6px 0">${v.photos.slice(1, 12).map((p, i) => `<img src="/uploads/${esc(p.file)}" alt="" loading="lazy" data-pv="${v.id}" data-i="${i + 1}" style="width:72px;height:56px;object-fit:cover;border-radius:6px;flex:none;cursor:pointer">`).join('')}</div>` : ''}
+      <div style="padding:12px 14px"><div style="font-weight:700;font-size:16px">${esc(listingTitle(v))} ${!v.show_listing && !tenant ? '<span class="pill">hidden from tenants</span>' : ''}</div>
+        <div style="font-size:18px;font-weight:800;color:var(--brand);margin-top:2px">${rs(v.rent)}<span class="muted" style="font-size:13px;font-weight:400"> / month${v.deposit ? ` · deposit ${rs(v.deposit)}` : ''}</span></div>
+        <div class="hint">${listingChips(v).map(esc).join(' · ')}${v.vacant_since ? ` · empty since ${niceDate(v.vacant_since)}` : ''}</div>
+        ${v.features ? `<div style="font-size:14px;margin-top:4px">${esc(v.features)}</div>` : ''}
+        <div class="actions">${v.can_manage ? `<a class="btn small primary" href="#unit/${v.id}">📷 Photos & details</a>` : `<a class="btn small" href="#unit/${v.id}">See all</a>`}
+          <button class="btn small wa" data-sh="${v.id}">Share</button><a class="btn small" target="_blank" href="/api/units/${v.id}/brochure.pdf">Brochure PDF</a>
+          ${can('tenants') ? `<button class="btn small" data-at="${v.id}">+ Tenant</button>` : ''}${tenant && v.contact.phone ? `<a class="btn small" href="tel:+91${esc(v.contact.phone)}">Call owner</a>` : ''}</div></div></div>`).join('')
+      || '<div class="empty">No vacant units right now 🎉</div>'}`);
+  $$('[data-pv]').forEach((im) => (im.onclick = () => photoViewer(list.find((v) => String(v.id) === im.dataset.pv).photos, Number(im.dataset.i || 0))));
+  $$('[data-sh]').forEach((b) => (b.onclick = () => shareListing(list.find((v) => String(v.id) === b.dataset.sh))));
+  $$('[data-at]').forEach((b) => (b.onclick = () => tenantForm(null, Number(b.dataset.at))));
+}
+async function unitListingPage(id) {
+  const v = await api(`/api/units/${id}/listing`);
+  setTop(`${v.pname} – ${v.name}`, { back: 'vacancies' });
+  view(`<div class="card"><h2>Photos <small>${v.photos.length}</small>${v.can_manage ? ' <label class="btn small primary" style="cursor:pointer">+ Add photos<input type="file" accept="image/*" multiple id="addph" hidden></label>' : ''}</h2>
+      ${v.photos.length ? `<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:6px">${v.photos.map((p, i) => `<div style="position:relative">
+        <img src="/uploads/${esc(p.file)}" alt="" loading="lazy" data-i="${i}" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px;display:block;cursor:pointer">
+        ${i === 0 ? '<span class="pill paid" style="position:absolute;left:4px;top:4px">cover</span>' : ''}
+        ${v.can_manage ? `<div style="position:absolute;right:4px;bottom:4px;display:flex;gap:4px">${i ? `<button class="btn small" data-cov="${p.id}" style="min-height:28px;padding:2px 6px">⭐</button>` : ''}<button class="btn small" data-cap="${p.id}" style="min-height:28px;padding:2px 6px">✎</button><button class="btn small danger" data-del="${p.id}" style="min-height:28px;padding:2px 6px">✕</button></div>` : ''}</div>`).join('')}</div>`
+      : `<div class="muted">${v.can_manage ? 'Add photos of every room, kitchen, bathroom, balcony and the building front. The first photo is the cover.' : 'No photos'}</div>`}
+      <div id="upl" class="hint"></div></div>
+    <div class="card"><h2>${esc(listingTitle(v))} ${v.vacant ? pill('vacant') : '<span class="pill partial">occupied</span>'}</h2>
+      <div style="font-size:20px;font-weight:800;color:var(--brand)">${rs(v.rent)}<span class="muted" style="font-size:13px;font-weight:400"> / month${v.deposit ? ` · deposit ${rs(v.deposit)}` : ''}</span></div>
+      <dl class="kv" style="margin-top:8px"><dt>Type</dt><dd>${esc(v.kind) || '—'}</dd><dt>Area</dt><dd>${v.size_sqft ? v.size_sqft + ' sq ft' : '—'}</dd><dt>Floor</dt><dd>${esc(v.floor) || '—'}</dd>
+        <dt>Furnishing</dt><dd>${esc(v.furnishing) || '—'}</dd><dt>Available</dt><dd>${v.available_from && v.available_from > todayStr() ? niceDate(v.available_from) : 'Now'}</dd>
+        <dt>Features</dt><dd>${esc(v.features) || '—'}</dd><dt>Preferred</dt><dd>${esc(v.preferred) || 'Anyone'}</dd><dt>Contact</dt><dd>${esc(v.contact.name)}${v.contact.phone ? '<br>' + esc(v.contact.phone) : ''}</dd>
+        ${v.can_manage ? `<dt>Tenants see it</dt><dd>${v.show_listing ? 'Yes (if To-let is switched on for tenants)' : 'No'}</dd>` : ''}</dl>
+      ${v.listing_desc ? `<p style="white-space:pre-wrap;font-size:15px">${esc(v.listing_desc)}</p>` : ''}
+      <div class="actions">${v.can_manage ? '<button class="btn" id="edl">Edit details</button>' : ''}<button class="btn wa" id="shl">Share on WhatsApp</button><a class="btn" target="_blank" href="/api/units/${v.id}/brochure.pdf">Brochure PDF</a>
+        ${!v.can_manage && v.contact.phone ? `<a class="btn" href="tel:+91${esc(v.contact.phone)}">Call owner</a>` : ''}</div></div>`);
+  $$('[data-i]').forEach((im) => (im.onclick = () => photoViewer(v.photos, Number(im.dataset.i))));
+  $('#shl').onclick = () => shareListing(v);
+  $('#addph') && ($('#addph').onchange = async (e) => {
+    const files = [...e.target.files]; let n = 0;
+    for (const f of files) {
+      $('#upl').textContent = `Uploading ${++n} of ${files.length}…`;
+      try { await api(`/api/units/${v.id}/photos`, { body: { photo: await imageToDataUrl(f, 1600) } }); } catch (err) { fail(err); break; }
+    }
+    toast(`${n} photo${n === 1 ? '' : 's'} added`); route();
+  });
+  $$('[data-cov]').forEach((b) => (b.onclick = async () => { await api('/api/unit-photos/' + b.dataset.cov, { method: 'PUT', body: { cover: true } }).catch(fail); route(); }));
+  $$('[data-del]').forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this photo?', 'Delete')) { await api('/api/unit-photos/' + b.dataset.del, { method: 'DELETE' }).catch(fail); route(); } }));
+  $$('[data-cap]').forEach((b) => (b.onclick = () => { const p = v.photos.find((x) => String(x.id) === b.dataset.cap);
+    formModal({ title: 'Photo caption', values: p, fields: [{ name: 'caption', label: 'Caption', ph: 'e.g. Kitchen, Master bedroom' }], onSubmit: async (d) => { await api('/api/unit-photos/' + p.id, { method: 'PUT', body: d }); closeModal(); route(); } }); }));
+  $('#edl') && ($('#edl').onclick = () => formModal({ title: 'Listing details', values: v,
+    fields: [{ legend: 'Unit', cols: true, fields: [{ name: 'kind', label: 'Type', type: 'select', options: [['', '—'], ...v.kinds.map((k) => [k, k])] }, { name: 'size_sqft', label: 'Area (sq ft)', type: 'number' },
+        { name: 'floor', label: 'Floor', ph: 'e.g. Ground, 1st' }, { name: 'furnishing', label: 'Furnishing', type: 'select', options: [['', '—'], ...v.furnishings.map((k) => [k, k])] }] },
+      { legend: 'Rent', cols: true, fields: [{ name: 'rent', label: 'Rent ₹ / month', type: 'number' }, { name: 'deposit', label: 'Deposit ₹', type: 'number' }, { name: 'available_from', label: 'Available from', type: 'date', full: true }] },
+      { name: 'features', label: 'Features', ph: 'e.g. Attached bathroom, balcony, 24h water, parking, lift' }, { name: 'preferred', label: 'Preferred tenants', ph: 'e.g. Family, working professionals' },
+      { name: 'listing_desc', label: 'Description', type: 'textarea' }, { name: 'show_listing', label: 'Show to tenants in the To-let list (when switched on in Settings)', type: 'checkbox' }],
+    onSubmit: async (d) => { await api(`/api/units/${v.id}/listing`, { method: 'PUT', body: d }); closeModal(); toast('Saved'); route(); } }));
+}
+
+// ---------- Android app updates ----------
+const inApp = () => typeof window.KirayaApp?.appVersion === 'function';
+function appUpdateCard() {
+  if (!inApp()) return '';
+  return `<div class="card"><h2>Kiraya app <small>version ${esc(window.KirayaApp.appVersion())}</small></h2><div class="hint" style="margin-top:-4px">The app checks for updates by itself once a day.</div><div class="actions"><button class="btn" id="chkupd">Check for updates</button></div></div>`;
+}
+function bindAppUpdate() { $('#chkupd') && ($('#chkupd').onclick = () => { window.KirayaApp.checkUpdate(); toast('Checking…'); }); }
 
 // ---------- start ----------
 window.go = go;

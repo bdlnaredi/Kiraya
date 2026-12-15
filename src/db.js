@@ -321,6 +321,13 @@ CREATE TABLE IF NOT EXISTS charges (
   source TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')));
 `);
 
+// ---------- vacant unit listings & photos ----------
+db.exec(`CREATE TABLE IF NOT EXISTS unit_photos (
+  id INTEGER PRIMARY KEY, unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE, file TEXT NOT NULL, caption TEXT DEFAULT '',
+  sort INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now','localtime')))`);
+for (const [c, d] of Object.entries({ kind: "TEXT DEFAULT ''", size_sqft: 'REAL DEFAULT 0', floor: "TEXT DEFAULT ''", furnishing: "TEXT DEFAULT ''",
+  available_from: 'TEXT', listing_desc: "TEXT DEFAULT ''", features: "TEXT DEFAULT ''", preferred: "TEXT DEFAULT ''", show_listing: 'INTEGER DEFAULT 1' })) addColumn('units', c, d);
+
 // ---------- unit owners (flats/shops in the building owned by other people) ----------
 db.exec(`CREATE TABLE IF NOT EXISTS landlords (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT DEFAULT '', email TEXT DEFAULT '', upi_id TEXT DEFAULT '', upi_name TEXT DEFAULT '',
@@ -384,7 +391,7 @@ function setSettings(obj) {
 }
 
 /** Building features that can be hidden from tenants (owner & staff always have them). */
-const TENANT_FEATURES = ['visitors', 'notices', 'polls', 'board', 'bookings', 'helpers', 'parking', 'sos'];
+const TENANT_FEATURES = ['visitors', 'notices', 'polls', 'board', 'bookings', 'helpers', 'parking', 'sos', 'vacancies'];
 const tenantFeatureOn = (f) => (getSettings().tenant_features || '').split(',').includes(f);
 
 module.exports = { db, DATA_DIR, getSettings, setSettings, PERMS, LANDLORD_PERMS, PROFILE_COLS, TENANT_FEATURES, tenantFeatureOn };

@@ -42,6 +42,8 @@ jobs:
         run: |
           gradle -p android assembleRelease --no-daemon
           cp android/app/build/outputs/apk/release/app-release.apk Kiraya.apk
+          printf '{"versionCode": %s, "versionName": "1.0.%s", "notes": %s}\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_NUMBER" "$(git log -1 --pretty=%s | python3 -c 'import json,sys;print(json.dumps(sys.stdin.read().strip()[:300]))')" > version.json
+          cat version.json
       - uses: actions/upload-artifact@v4
         with:
           name: Kiraya-apk
@@ -52,5 +54,7 @@ jobs:
           tag_name: android-latest
           name: Kiraya Android app
           body: "Download **Kiraya.apk** below and open it on your Android phone to install. Owners and tenants use the same app."
-          files: Kiraya.apk
+          files: |
+            Kiraya.apk
+            version.json
           make_latest: true

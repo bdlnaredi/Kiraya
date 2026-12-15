@@ -107,6 +107,7 @@ public class MainActivity extends Activity {
         else if (saved == null || web.restoreState(saved) == null) web.loadUrl(base + "/");
 
         setupPush();
+        Updater.autoCheck(this);
     }
 
     /** Push notifications: ask permission (Android 13+), get this phone's token. Quietly skipped if Firebase isn't set up. */
@@ -140,6 +141,7 @@ public class MainActivity extends Activity {
     private static boolean isFile(String path) {
         return path != null && (path.matches("/api/(bills|payments)/\\d+/pdf")
                 || path.matches("/api/profile/(tenant|staff)/\\d+/pdf")
+                || path.matches("/api/units/\\d+/brochure\\.pdf")
                 || (path.startsWith("/uploads/") && path.toLowerCase().endsWith(".pdf"))
                 || path.startsWith("/api/export/") || path.equals("/api/backup"));
     }
@@ -192,6 +194,7 @@ public class MainActivity extends Activity {
                 pick.setType("*/*");
                 pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/*", "application/pdf" });
             } else pick.setType("image/*");
+            if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             Intent chooser = Intent.createChooser(pick, pdf ? "Choose a photo or PDF" : "Choose a photo");
             // Offer the camera too (photo is written into the app's own private folder)
             try {
@@ -234,6 +237,16 @@ public class MainActivity extends Activity {
 
     /** Called from the web pages (offline page: retry; Kiraya pages: push token). */
     private class Bridge {
+        @JavascriptInterface
+        public String appVersion() {
+            return BuildConfig.VERSION_NAME;
+        }
+
+        @JavascriptInterface
+        public void checkUpdate() {
+            runOnUiThread(() -> Updater.check(MainActivity.this, true));
+        }
+
         @JavascriptInterface
         public String pushToken() {
             return PushService.token(MainActivity.this);
@@ -376,7 +389,10 @@ public class MainActivity extends Activity {
         if (request == PICK_PHOTO && fileCallback != null) {
             Uri[] r = null;
             if (result == RESULT_OK) {
-                if (data != null && data.getData() != null) r = new Uri[] { data.getData() };
+                if (data != null && data.getClipData() != null && data.getClipData().getItemCount() > 0) {
+                    r = new Uri[data.getClipData().getItemCount()];
+                    for (int i = 0; i < r.length; i++) r[i] = data.getClipData().getItemAt(i).getUri();
+                } else if (data != null && data.getData() != null) r = new Uri[] { data.getData() };
                 else if (cameraFile != null && cameraFile.exists() && cameraFile.length() > 0) r = new Uri[] { FilesProvider.uriFor(cameraFile) };
             }
             cameraFile = null;
