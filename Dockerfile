@@ -6,6 +6,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && apk del python3 make g++
 COPY src ./src
 COPY public ./public
+COPY fonts ./fonts
 VOLUME /data
 EXPOSE 8098
 HEALTHCHECK --interval=60s --timeout=5s CMD wget -qO- http://localhost:8098/healthz || exit 1

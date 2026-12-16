@@ -10,7 +10,11 @@
  *    Rent Authority intimation within two months, 24 hours' notice for entry, overstay compensation
  * The person can edit every clause before printing. This is a drafting aid, not legal advice. */
 const PDFDocument = require('pdfkit');
+const path = require('path');
 const { db, getSettings } = require('./db');
+const HI = require('./agreement-hi');
+const FONT_HI = path.join(__dirname, '..', 'fonts', 'NotoSerifDevanagari-Regular.ttf');
+const FONT_HI_B = path.join(__dirname, '..', 'fonts', 'NotoSerifDevanagari-Bold.ttf');
 
 const str = (v) => (v == null ? '' : String(v).trim());
 const num = (v, d = 0) => (v === '' || v == null || isNaN(Number(v)) ? d : Number(v));
@@ -44,6 +48,7 @@ const rupees = (n) => `${money(n)} (Rupees ${words(n)} only)`;
 
 /** The clauses, built from the details. Each item is one numbered clause (title + text). */
 function buildClauses(d) {
+  if (d.lang === 'hi') return HI.buildClausesHi(d);
   const res = d.purpose !== 'commercial';
   const raj = d.law === 'rajasthan'; const mta = d.law === 'mta';
   const C = [];
@@ -63,6 +68,7 @@ function buildClauses(d) {
   add('Use of premises', res
     ? `The premises shall be used only for residential purposes by the Tenant${d.members > 1 ? ` and family members (not more than ${d.members} persons)` : ''}${d.family ? ` namely ${d.family}` : ''}. No other person shall be permitted to stay for more than ${d.guest_days || 15} days without the Owner's written consent. The premises shall not be used for any commercial, illegal or immoral purpose${raj ? ', and use of residential premises for commercial purposes is a ground for eviction under Section 9(g) of the Rajasthan Rent Control Act, 2001' : ''}.`
     : `The premises shall be used only for the business of ${d.business || '________'} by the Tenant, who shall obtain at their own cost all trade licences, GST registration and permissions required for that business and comply with all laws, fire-safety and municipal rules. The premises shall not be used for any illegal or hazardous activity or for residence.`);
+  gstEn(d).forEach((c) => add(c.title, c.text));
   add('No subletting', 'The Tenant shall not sublet, assign, transfer or part with possession of the premises or any part of it, or take in any paying guest or partner, without the prior written consent of the Owner.');
   add('Repairs and maintenance', `The Tenant shall keep the premises clean and in good condition and shall carry out at their own cost day-to-day minor repairs (such as bulbs, tube lights, fuses, switches, tap washers, drainage blockages caused by use, and broken glass) and repair any damage caused by the Tenant, their family, staff or visitors. The Owner shall carry out at their own cost structural and major repairs (roof leakage, wall cracks, main plumbing and wiring, seepage) within a reasonable time of written intimation by the Tenant.${raj ? ' Unless otherwise provided here, Section 24 of the Rajasthan Rent Control Act, 2001 shall apply to essential repairs.' : ''}`);
   add('No alterations', 'The Tenant shall not make any structural addition or alteration, break walls, drill into structural members, or install any permanent fixture without the Owner\'s prior written consent. Any removable fixtures installed by the Tenant may be removed on vacating, restoring the premises to its original condition.');
@@ -82,6 +88,19 @@ function buildClauses(d) {
   add('Entire agreement', 'This agreement, with its schedules and the move-in inspection report, is the entire agreement between the parties. Any change shall be valid only if made in writing and signed by both parties. If any clause is held invalid, the remaining clauses shall continue in force.');
   return C;
 }
+/** GST: the tenant may use the address for GST registration; all GST liability stays with the tenant, never the owner or the property. */
+function gstEn(d) {
+  if (d.gst !== 'tenant') return [];
+  const ownerReg = d.owner_gst === 'yes';
+  return [{ title: 'GST registration, taxes and no liability of the Owner', text: [
+    `(a) The Owner permits the Tenant to show the premises as the place of business in the Tenant's registration under the Goods and Services Tax laws${d.business ? `, for the Tenant's business of ${d.business}` : ''}, only for the period of this tenancy. This agreement and any consent letter given with it are only proof of address; they create no right, title or interest in the premises in favour of the Tenant, and do not make the Owner a partner, guarantor, agent or person liable for the Tenant's business.`,
+    `(b) The Tenant alone shall be responsible for GST registration, returns, payment of tax, interest, late fees and penalties, and for any notice, inquiry, audit, inspection, search, demand or recovery under the Central, State or Integrated GST Acts relating to the Tenant's business. The Owner and the property shall not be liable for any of these.`,
+    `(c) The rent is exclusive of GST. ${ownerReg ? 'The Owner is registered under GST; GST applicable on the rent shall be charged on the Owner\'s tax invoice in addition to the rent and paid by the Tenant with the rent.' : 'The Owner is not registered under GST. If the Tenant is registered, the Tenant shall itself pay any GST payable on the rent under reverse charge (Notification No. 13/2017-Central Tax (Rate), entry 5AB, as amended) and shall not deduct it from the rent.'}`,
+    `(d) The Tenant shall not create or allow any charge, attachment or lien on the premises or on the Owner's belongings. The goods, stock, accounts and records in the premises belong to the Tenant alone. If any notice, demand, attachment, sealing or proceeding relating to the Tenant's business is made against the premises or the Owner, the Tenant shall get it cleared at their own cost within 15 days and shall fully indemnify the Owner against all loss, costs and legal fees. The Owner may deduct such amounts from the security deposit or recover them as arrears of rent.`,
+    `(e) The Tenant shall give the Owner a copy of the GST registration certificate (GSTIN) within 30 days of getting it, and shall inform the Owner within 7 days of any GST notice received at the premises.`,
+    `(f) Within 30 days of vacating or termination, the Tenant shall get the GST registration cancelled or the premises removed from it as a place of business, and give the Owner proof of this. Until such proof is given, the Owner may withhold the security deposit. The Owner's consent stands withdrawn on termination, and the Tenant agrees that the Owner may inform the GST department in writing that the Tenant no longer occupies the premises.`,
+  ].join('\n') }];
+}
 function ord(n) { n = Number(n) || 1; const s = ['th', 'st', 'nd', 'rd']; const v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
 
 /** Legal checks shown before printing. */
@@ -99,6 +118,11 @@ function checks(d) {
     const cap = res ? 2 : 6;
     if (d.deposit > d.rent * cap) out.push({ level: 'warn', text: `Deposit is more than ${cap} months' rent. The Model Tenancy Act caps it at ${cap} months for ${res ? 'residential' : 'non-residential'} premises.` });
     out.push({ level: 'info', text: 'Model Tenancy Act states: intimate the agreement to the Rent Authority within two months.' });
+  }
+  if (d.gst === 'tenant') {
+    out.push({ level: 'info', text: 'GST clause: it makes the tenant alone responsible for GST and lets you recover any loss from the tenant and the deposit. It binds the tenant only; it cannot stop the GST department from acting under the law. When the tenant leaves, check their GSTIN on gst.gov.in and, if the address is still shown, write to the GST office that they have left.' });
+    if (d.owner_gst !== 'yes') out.push({ level: 'info', text: 'Since 10 Oct 2024, a GST-registered tenant (normal scheme) renting non-residential premises from an unregistered owner pays 18% GST on the rent under reverse charge; composition-scheme tenants are excluded from 16 Jan 2025. You do not collect it.' });
+    if (res) out.push({ level: 'warn', text: 'GST registration at a residential unit: check that local rules allow business use there. Rent for a residence taken by a GST-registered business can attract GST under reverse charge.' });
   }
   if (!d.owner_name || !d.tenant_name) out.push({ level: 'warn', text: 'Owner and tenant names are required.' });
   if (!d.tenant_address) out.push({ level: 'warn', text: 'Tenant\'s permanent address is missing (fill it in their profile or below).' });
@@ -125,6 +149,7 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
     const age = t.dob ? Math.floor((Date.now() - new Date(t.dob)) / 31557600000) : '';
     const items = unit ? db.prepare('SELECT room, name, qty, condition FROM unit_items WHERE unit_id = ? ORDER BY room, name').all(unit.id) : [];
     const lateFee = s.late_fee_type === 'none' ? '' : s.late_fee_type === 'flat' ? `Rs. ${s.late_fee_amount} once` : s.late_fee_type === 'percent' ? `${s.late_fee_amount}% of the monthly rent` : `Rs. ${s.late_fee_amount} per day of delay${Number(s.late_fee_cap) ? `, up to Rs. ${s.late_fee_cap}` : ''}`;
+    const lateFeeHi = s.late_fee_type === 'none' ? '' : s.late_fee_type === 'flat' ? `एक बार रु. ${s.late_fee_amount}` : s.late_fee_type === 'percent' ? `मासिक किराये का ${s.late_fee_amount}%` : `देरी के प्रत्येक दिन के लिए रु. ${s.late_fee_amount}${Number(s.late_fee_cap) ? `, अधिकतम रु. ${s.late_fee_cap}` : ''}`;
     return {
       purpose: unit && /shop|office|godown|hall/i.test(`${unit.kind} ${unit.name}`) ? 'commercial' : 'residential',
       law: s.agreement_law || 'rajasthan', city: s.agreement_city || '', date: today(),
@@ -139,6 +164,7 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
       elec: t.elec_metered ? 'meter' : 'own', elec_rate: t.elec_rate ?? Number(s.elec_rate || 0), water: t.water_charge || 0, maintenance: t.maintenance_charge || 0, late_fee: lateFee,
       upi: pay.upi_id || '', bank: '', pay_modes: 'UPI, bank transfer, cheque or cash',
       notice_days: 30, lockin: 0, guest_days: 15, pets: 'ask', parking: '', business: '',
+      lang: 'en', gst: unit && /shop|office|godown|hall/i.test(`${unit.kind} ${unit.name}`) ? 'tenant' : 'none', owner_gst: 'no', gst_consent: true, late_fee_en: lateFee, late_fee_hi: lateFeeHi,
       stamp: '', costs_by: 'equal', witness1: '', witness1_address: '', witness2: '', witness2_address: '', extra: '', items,
     };
   }
@@ -151,6 +177,17 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
     d.end = addMonths(d.start, d.months);
     d.advance = d.advance === true || d.advance === 'true' || d.advance === '1';
     d.owner_is_landlord = true;
+    d.lang = d.lang === 'hi' ? 'hi' : 'en';
+    d.gst = d.gst === 'tenant' ? 'tenant' : 'none';
+    d.owner_gst = d.owner_gst === 'yes' ? 'yes' : 'no';
+    d.gst_consent = d.gst_consent === true || d.gst_consent === 'true' || d.gst_consent === '1';
+    // late fee wording follows the language unless it was typed by hand
+    if (d.lang === 'hi' && d.late_fee === base.late_fee_en) d.late_fee = base.late_fee_hi;
+    if (d.lang === 'en' && d.late_fee === base.late_fee_hi) d.late_fee = base.late_fee_en;
+    d.late_fee_hi = d.late_fee;
+    const PM_EN = 'UPI, bank transfer, cheque or cash', PM_HI = 'UPI, बैंक ट्रांसफ़र, चेक या नकद';
+    if (d.lang === 'hi' && d.pay_modes === PM_EN) d.pay_modes = PM_HI;
+    if (d.lang === 'en' && d.pay_modes === PM_HI) d.pay_modes = PM_EN;
     return d;
   }
 
@@ -194,64 +231,129 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
   }));
 }
 
+const EN = {
+  stampNote: '(To be printed on non-judicial stamp paper / e-stamp of appropriate value)',
+  title: (res) => (res ? 'RENT AGREEMENT' : 'RENT AGREEMENT (NON-RESIDENTIAL PREMISES)'),
+  made: (d) => `This Rent Agreement is made and executed at ${d.city || '________'} on ${fmtDate(d.date)}`,
+  between: 'BETWEEN', and: 'AND',
+  owner: (d) => `${d.owner_name || '________'}, ${d.owner_relation || 'S/o'} ${d.owner_father || '________'}${d.owner_age ? `, aged about ${d.owner_age} years` : ''}, residing at ${d.owner_address || '________'}${d.owner_id ? `, ID: ${d.owner_id}` : ''}${d.owner_phone ? `, Mobile: ${d.owner_phone}` : ''}, hereinafter called the "OWNER" (which expression shall include their heirs, legal representatives and assigns) of the ONE PART;`,
+  tenant: (d) => `${d.tenant_name || '________'}, ${d.tenant_relation || 'S/o'} ${d.tenant_father || '________'}${d.tenant_age ? `, aged about ${d.tenant_age} years` : ''}${d.tenant_occupation ? `, ${d.tenant_occupation}` : ''}, permanent resident of ${d.tenant_address || '________'}${d.tenant_id ? `, Aadhaar / ID No.: ${d.tenant_id}` : ''}${d.tenant_phone ? `, Mobile: ${d.tenant_phone}` : ''}, hereinafter called the "TENANT" (which expression shall include their heirs and legal representatives) of the OTHER PART.`,
+  whereas: (res) => `WHEREAS the Owner is the lawful owner of, and is in possession of, the premises described in Schedule I below (the "premises"), and the Tenant has requested the Owner to let the premises to the Tenant for ${res ? 'residential' : 'non-residential'} use, and the Owner has agreed to do so on the following terms and conditions.`,
+  now: 'NOW THIS AGREEMENT WITNESSES AS FOLLOWS:',
+  sch1: 'SCHEDULE I - DESCRIPTION OF THE PREMISES',
+  sch1text: (d) => `${d.unit || '________'}${d.address ? `, ${d.address}` : ''}${d.area ? `, having an area of about ${d.area} sq. ft.` : ''}${d.furnishing ? `, ${d.furnishing.toLowerCase()}` : ''}, together with the fittings and fixtures therein${d.parking ? `, and parking: ${d.parking}` : ''}.`,
+  sch2: 'SCHEDULE II - FITTINGS, FIXTURES AND FURNITURE', cols: ['No.', 'Room', 'Item', 'Qty', 'Condition'],
+  witness: 'IN WITNESS WHEREOF the parties have signed this agreement on the date and at the place first written above, having read and understood its contents.',
+  ownerSig: 'OWNER', tenantSig: 'TENANT', witnesses: 'WITNESSES:', addr: 'Address: ____________________',
+  footer: (i, n) => `Page ${i} of ${n}          Owner's initials: ______          Tenant's initials: ______`,
+  cond: {},
+};
+
+/** Owner's consent letter for the tenant's GST registration, limited to address proof. */
+function consentText(d, hi) {
+  const addr = `${d.unit || '________'}${d.address ? `, ${d.address}` : ''}`;
+  if (hi) return {
+    title: 'GST पंजीयन हेतु सहमति पत्र (अनापत्ति प्रमाणपत्र)',
+    to: 'सेवा में,\nसंबंधित अधिकारी,\nवस्तु एवं सेवा कर विभाग',
+    body: [
+      `मैं, ${d.owner_name || '________'}, ${HI.relHi(d.owner_relation)} ${d.owner_father || '________'}, निवासी ${d.owner_address || '________'}, परिसर ${addr} का स्वामी हूँ।`,
+      `मैंने यह परिसर ${d.tenant_name || '________'}${d.business ? ` (व्यवसाय: ${d.business})` : ''} को दिनांक ${HI.fmtDateHi(d.date)} के किरायानामे द्वारा ${HI.fmtDateHi(d.start)} से ${HI.fmtDateHi(d.end)} तक किराये पर दिया है। मुझे किरायेदार द्वारा उक्त परिसर को GST पंजीयन में व्यवसाय के मुख्य स्थान के रूप में दर्शाने पर कोई आपत्ति नहीं है।`,
+      'यह सहमति केवल पते के प्रमाण हेतु तथा केवल किरायेदारी की अवधि तक मान्य है, और किरायेदारी समाप्त होने पर स्वतः वापस मानी जाएगी। मैं किरायेदार के व्यवसाय में साझेदार, निदेशक, गारंटर या एजेंट नहीं हूँ। किरायेदार के किसी भी कर, ब्याज, जुर्माने, माँग या कार्यवाही के लिए मैं या मेरी संपत्ति उत्तरदायी नहीं हैं।',
+      'संलग्न: स्वामित्व प्रमाण (संपत्ति कर रसीद / बिजली बिल / रजिस्ट्री की प्रति), मकान मालिक का पहचान पत्र, किरायानामे की प्रति।',
+    ],
+    place: `स्थान: ${d.city || '________'}`, date: `दिनांक: ${HI.fmtDateHi(d.date)}`, sign: 'हस्ताक्षर (मकान मालिक)', name: `नाम: ${d.owner_name || ''}`,
+  };
+  return {
+    title: 'CONSENT LETTER / NO OBJECTION CERTIFICATE FOR GST REGISTRATION',
+    to: 'To,\nThe Proper Officer,\nGoods and Services Tax Department',
+    body: [
+      `I, ${d.owner_name || '________'}, ${d.owner_relation || 'S/o'} ${d.owner_father || '________'}, residing at ${d.owner_address || '________'}, am the owner of the premises at ${addr}.`,
+      `I have let these premises to ${d.tenant_name || '________'}${d.business ? ` (business: ${d.business})` : ''} under a rent agreement dated ${fmtDate(d.date)} for the period ${fmtDate(d.start)} to ${fmtDate(d.end)}. I have no objection to the tenant showing these premises as the principal place of business in their GST registration.`,
+      'This consent is given only as proof of address and only for the period of the tenancy, and stands withdrawn when the tenancy ends. I am not a partner, director, guarantor or agent of the tenant\'s business. Neither I nor my property shall be liable for any tax, interest, penalty, demand or proceeding against the tenant.',
+      'Enclosed: proof of ownership (property tax receipt / electricity bill / sale deed copy), owner\'s identity proof, copy of the rent agreement.',
+    ],
+    place: `Place: ${d.city || '________'}`, date: `Date: ${fmtDate(d.date)}`, sign: 'Signature (Owner)', name: `Name: ${d.owner_name || ''}`,
+  };
+}
+
 function agreementPdf(d) {
+  const hi = d.lang === 'hi';
+  const T = hi ? HI.PDF_HI : EN;
   const doc = new PDFDocument({ size: 'A4', margins: { top: 60, bottom: 60, left: 60, right: 60 }, bufferPages: true });
+  if (hi) { doc.registerFont('R', FONT_HI); doc.registerFont('B', FONT_HI_B); } else { doc.registerFont('R', 'Times-Roman'); doc.registerFont('B', 'Times-Bold'); }
+  const fs = hi ? 10.5 : 11.5; // Devanagari runs larger
+  const lg = hi ? 3.5 : 2.5;
   const chunks = []; doc.on('data', (c) => chunks.push(c));
   const done = new Promise((r) => doc.on('end', () => r(Buffer.concat(chunks))));
   const W = 475;
-  const para = (t, o = {}) => doc.font(o.bold ? 'Times-Bold' : 'Times-Roman').fontSize(o.size || 11.5).text(t, { align: o.align || 'justify', lineGap: 2.5, width: W, ...o });
+  const para = (t, o = {}) => doc.font(o.bold ? 'B' : 'R').fontSize(o.size || fs).text(t, { align: o.align || 'justify', lineGap: lg, width: W, ...o });
   const res = d.purpose !== 'commercial';
-  doc.font('Times-Roman').fontSize(9).fillColor('#666').text('(To be printed on non-judicial stamp paper / e-stamp of appropriate value)', { align: 'center' }).fillColor('#000');
+  doc.font('R').fontSize(9).fillColor('#666').text(T.stampNote, { align: 'center' }).fillColor('#000');
   doc.moveDown(1.2);
-  para(res ? 'RENT AGREEMENT' : 'RENT AGREEMENT (NON-RESIDENTIAL PREMISES)', { bold: true, size: 17, align: 'center' });
+  para(T.title(res), { bold: true, size: 17, align: 'center' });
   doc.moveDown(1);
-  para(`This Rent Agreement is made and executed at ${d.city || '________'} on ${fmtDate(d.date)}`);
-  doc.moveDown(0.6); para('BETWEEN', { bold: true, align: 'center' }); doc.moveDown(0.4);
-  para(`${d.owner_name || '________'}, ${d.owner_relation || 'S/o'} ${d.owner_father || '________'}${d.owner_age ? `, aged about ${d.owner_age} years` : ''}, residing at ${d.owner_address || '________'}${d.owner_id ? `, ID: ${d.owner_id}` : ''}${d.owner_phone ? `, Mobile: ${d.owner_phone}` : ''}, hereinafter called the "OWNER" (which expression shall include their heirs, legal representatives and assigns) of the ONE PART;`);
-  doc.moveDown(0.6); para('AND', { bold: true, align: 'center' }); doc.moveDown(0.4);
-  para(`${d.tenant_name || '________'}, ${d.tenant_relation || 'S/o'} ${d.tenant_father || '________'}${d.tenant_age ? `, aged about ${d.tenant_age} years` : ''}${d.tenant_occupation ? `, ${d.tenant_occupation}` : ''}, permanent resident of ${d.tenant_address || '________'}${d.tenant_id ? `, Aadhaar / ID No.: ${d.tenant_id}` : ''}${d.tenant_phone ? `, Mobile: ${d.tenant_phone}` : ''}, hereinafter called the "TENANT" (which expression shall include their heirs and legal representatives) of the OTHER PART.`);
+  para(T.made(d));
+  doc.moveDown(0.6); para(T.between, { bold: true, align: 'center' }); doc.moveDown(0.4);
+  para(T.owner(d));
+  doc.moveDown(0.6); para(T.and, { bold: true, align: 'center' }); doc.moveDown(0.4);
+  para(T.tenant(d));
   doc.moveDown(0.8);
-  para(`WHEREAS the Owner is the lawful owner of, and is in possession of, the premises described in Schedule I below (the "premises"), and the Tenant has requested the Owner to let the premises to the Tenant for ${res ? 'residential' : 'non-residential'} use, and the Owner has agreed to do so on the following terms and conditions.`);
-  doc.moveDown(0.6); para('NOW THIS AGREEMENT WITNESSES AS FOLLOWS:', { bold: true }); doc.moveDown(0.4);
+  para(T.whereas(res));
+  doc.moveDown(0.6); para(T.now, { bold: true }); doc.moveDown(0.4);
   (d.clauses || buildClauses(d)).forEach((c, i) => {
     if (doc.y > 720) doc.addPage();
-    doc.font('Times-Bold').fontSize(11.5).text(`${i + 1}. ${c.title}. `, { continued: true, align: 'justify', lineGap: 2.5, width: W }).font('Times-Roman').text(c.text, { align: 'justify', lineGap: 2.5, width: W });
+    doc.font('B').fontSize(fs).text(`${i + 1}. ${c.title}${hi ? '। ' : '. '}`, { continued: true, align: 'justify', lineGap: lg, width: W }).font('R').text(c.text, { align: 'justify', lineGap: lg, width: W });
     doc.moveDown(0.45);
   });
   doc.moveDown(0.6);
   if (doc.y > 650) doc.addPage();
-  para('SCHEDULE I - DESCRIPTION OF THE PREMISES', { bold: true });
-  para(`${d.unit || '________'}${d.address ? `, ${d.address}` : ''}${d.area ? `, having an area of about ${d.area} sq. ft.` : ''}${d.furnishing ? `, ${d.furnishing.toLowerCase()}` : ''}, together with the fittings and fixtures therein${d.parking ? `, and parking: ${d.parking}` : ''}.`);
+  para(T.sch1, { bold: true });
+  para(T.sch1text(d));
   doc.moveDown(0.6);
   if (d.items?.length) {
     if (doc.y > 640) doc.addPage();
-    para('SCHEDULE II - FITTINGS, FIXTURES AND FURNITURE', { bold: true }); doc.moveDown(0.2);
+    para(T.sch2, { bold: true }); doc.moveDown(0.2);
     const x = doc.x; let y = doc.y;
-    const cols = [[x, 30, 'No.'], [x + 30, 120, 'Room'], [x + 150, 200, 'Item'], [x + 350, 45, 'Qty'], [x + 395, 80, 'Condition']];
-    const rowH = 17;
-    const row = (vals, bold) => { cols.forEach(([cx, w], i) => doc.font(bold ? 'Times-Bold' : 'Times-Roman').fontSize(10.5).text(String(vals[i]), cx + 3, y + 4, { width: w - 6, lineBreak: false, ellipsis: true })); doc.rect(x, y, 475, rowH).strokeColor('#999').stroke(); y += rowH; if (y > 760) { doc.addPage(); y = doc.y; } };
+    const cols = [[x, 30], [x + 30, 120], [x + 150, 200], [x + 350, 45], [x + 395, 80]].map((c, i) => [...c, T.cols[i]]);
+    const rowH = hi ? 20 : 17;
+    const row = (vals, bold) => { cols.forEach(([cx, w], i) => doc.font(bold ? 'B' : 'R').fontSize(hi ? 9.5 : 10.5).text(String(vals[i]), cx + 3, y + 4, { width: w - 6, lineBreak: false, ellipsis: true })); doc.rect(x, y, 475, rowH).strokeColor('#999').stroke(); y += rowH; if (y > 760) { doc.addPage(); y = doc.y; } };
     row(cols.map((c) => c[2]), true);
-    d.items.forEach((it, i) => row([i + 1, it.room, it.name, it.qty, it.condition]));
+    d.items.forEach((it, i) => row([i + 1, it.room, it.name, it.qty, T.cond[it.condition] || it.condition]));
     doc.x = x; doc.y = y + 10;
   }
   if (doc.y > 600) doc.addPage();
   doc.moveDown(0.8);
-  para('IN WITNESS WHEREOF the parties have signed this agreement on the date and at the place first written above, having read and understood its contents.');
+  para(T.witness);
   doc.moveDown(2.2);
   const yS = doc.y;
-  doc.font('Times-Bold').fontSize(11).text('OWNER', 60, yS).text('TENANT', 340, yS);
-  doc.font('Times-Roman').text(`(${d.owner_name || ''})`, 60, yS + 16).text(`(${d.tenant_name || ''})`, 340, yS + 16);
+  doc.font('B').fontSize(11).text(T.ownerSig, 60, yS).text(T.tenantSig, 340, yS);
+  doc.font('R').text(`(${d.owner_name || ''})`, 60, yS + 16).text(`(${d.tenant_name || ''})`, 340, yS + 16);
   doc.moveDown(3);
   const yW = doc.y;
-  doc.font('Times-Bold').text('WITNESSES:', 60, yW);
-  doc.font('Times-Roman').text(`1. ${d.witness1 || '____________________'}`, 60, yW + 40).text(d.witness1_address || 'Address: ____________________', 60, yW + 56, { width: 220 });
-  doc.text(`2. ${d.witness2 || '____________________'}`, 340, yW + 40).text(d.witness2_address || 'Address: ____________________', 340, yW + 56, { width: 200 });
-  // page numbers + initials line on every page
-  const range = doc.bufferedPageRange();
-  for (let i = 0; i < range.count; i++) {
-    doc.switchToPage(range.start + i);
+  doc.font('B').text(T.witnesses, 60, yW);
+  doc.font('R').text(`1. ${d.witness1 || '____________________'}`, 60, yW + 40).text(d.witness1_address || T.addr, 60, yW + 56, { width: 220 });
+  doc.text(`2. ${d.witness2 || '____________________'}`, 340, yW + 40).text(d.witness2_address || T.addr, 340, yW + 56, { width: 200 });
+  const agreementPages = doc.bufferedPageRange().count;
+  // GST consent letter as a separate page (owner signs it; the tenant uploads it on the GST portal)
+  if (d.gst === 'tenant' && d.gst_consent !== false) {
+    const L = consentText(d, hi);
+    doc.addPage();
+    doc.x = 60; doc.y = 70;
+    para(L.title, { bold: true, size: 14, align: 'center' });
+    doc.moveDown(1.5);
+    para(L.to, { align: 'left' });
+    doc.moveDown(1);
+    L.body.forEach((b) => { para(b); doc.moveDown(0.7); });
+    doc.moveDown(1.5);
+    const y0 = doc.y;
+    doc.font('R').fontSize(fs).text(L.place, 60, y0).text(L.date, 60, y0 + 20);
+    doc.text(L.sign, 340, y0 + 40).text(L.name, 340, y0 + 60);
+  }
+  // page numbers + initials line on the agreement pages
+  for (let i = 0; i < agreementPages; i++) {
+    doc.switchToPage(i);
     const bm = doc.page.margins.bottom; doc.page.margins.bottom = 0; // writing in the margin must not start a new page
-    doc.font('Times-Roman').fontSize(8.5).fillColor('#666').text(`Page ${i + 1} of ${range.count}          Owner's initials: ______          Tenant's initials: ______`, 60, 805, { width: 475, align: 'center', lineBreak: false });
+    doc.font('R').fontSize(8.5).fillColor('#666').text(T.footer(i + 1, agreementPages), 60, 805, { width: 475, align: 'center', lineBreak: false });
     doc.fillColor('#000'); doc.page.margins.bottom = bm;
   }
   doc.end();

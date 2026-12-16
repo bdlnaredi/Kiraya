@@ -67,6 +67,13 @@ A self-hosted app to track and collect rent from tenants. The server runs in Doc
     - a deposit above what the law allows
     - a yearly increase above 5% under the Rajasthan Act
     - a missing UPI or bank account, or missing witnesses
+  - **Language: English or Hindi (हिंदी)**. The Hindi agreement (किरायानामा) has the same clauses in legal Hindi, amounts in Hindi words (e.g. पाँच हज़ार रुपये मात्र) and a Devanagari PDF
+  - **GST clause** (on by default for shops and offices): the tenant may show the premises in their GST registration for the tenancy only. The clause says:
+    - all GST tax, returns, interest, penalties, notices and recovery are the tenant's alone, and the owner and the property are not liable
+    - the tenant can't let any attachment or charge fall on the property; if one does, the tenant clears it within 15 days and pays the owner back (it can be taken from the deposit)
+    - rent does not include GST: an owner registered for GST charges it on the invoice; with an unregistered owner, the tenant pays it under reverse charge where it applies
+    - the tenant must give their GSTIN, report any GST notice, and cancel the registration or remove this address within 30 days of leaving, or the deposit is held
+  - Adds a separate **GST consent letter (NOC)** page for the GST portal, limited to address proof
   - Every clause can be edited before saving. The PDF has stamp-paper space, parties with S/o / W/o, the recitals, Schedule I (premises) and Schedule II (furniture and fittings), and signature and witness blocks. Every page shows "Page x of y" and a space for initials. The tenant can download it from their app
 - **Move-in / move-out inspection**: room-by-room checklist plus the unit's furniture, each item with its condition (new, good, fair, poor, damaged or missing), notes and photos. The move-out report shows each item beside its move-in condition and photos. Deductions are added up and suggested when you move the tenant out. The tenant accepts the report in their app. PDF report
 - **Furniture & fittings** per unit (🪑 on each unit in Buildings & units): quick-add common items, value, condition, photo. It goes into the agreement and the inspections

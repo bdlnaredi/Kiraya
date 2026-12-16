@@ -1764,7 +1764,7 @@ async function agreementPage(tenantId) {
   let st = await api(`/api/tenants/${tenantId}/agreement-draft`);
   let clausesEdited = false;
   const F = [
-    { legend: 'Agreement', cols: true, fields: [{ name: 'purpose', label: 'Premises use', type: 'select', options: [['residential', 'Residential'], ['commercial', 'Commercial / shop / office']] },
+    { legend: 'Agreement', cols: true, fields: [{ name: 'lang', label: 'Language of agreement', type: 'select', full: true, options: [['en', 'English'], ['hi', 'हिंदी (Hindi)']] }, { name: 'purpose', label: 'Premises use', type: 'select', options: [['residential', 'Residential'], ['commercial', 'Commercial / shop / office']] },
       { name: 'law', label: 'State law', type: 'select', options: [['rajasthan', 'Rajasthan (Rent Control Act 2001)'], ['mta', 'State with Model Tenancy Act'], ['general', 'Other state (general)']] },
       { name: 'city', label: 'Place of signing', req: true }, { name: 'date', label: 'Date of signing', type: 'date' }] },
     { legend: 'Owner', cols: true, fields: [{ name: 'owner_name', label: 'Name', full: true }, { name: 'owner_relation', label: 'Relation', type: 'select', options: [['S/o', 'S/o (son of)'], ['D/o', 'D/o (daughter of)'], ['W/o', 'W/o (wife of)']] }, { name: 'owner_father', label: 'Father\'s / husband\'s name' },
@@ -1779,6 +1779,10 @@ async function agreementPage(tenantId) {
       { name: 'hike_pct', label: 'Increase %', type: 'number' }, { name: 'hike_months', label: 'Every (months)', type: 'number', step: 1 }, { name: 'deposit', label: 'Security deposit ₹', type: 'number' }, { name: 'refund_days', label: 'Refund within (days)', type: 'number', step: 1 },
       { name: 'elec', label: 'Electricity', type: 'select', options: [['meter', 'Sub-meter, per unit'], ['own', 'Own connection (tenant pays board)'], ['included', 'Included in rent']] }, { name: 'elec_rate', label: '₹ per unit', type: 'number' },
       { name: 'water', label: 'Water ₹ / month', type: 'number' }, { name: 'maintenance', label: 'Maintenance ₹ / month', type: 'number' }, { name: 'late_fee', label: 'Late fee', full: true }, { name: 'upi', label: 'UPI ID' }, { name: 'bank', label: 'Bank a/c & IFSC' }] },
+    { legend: 'GST', fields: [{ name: 'gst', label: 'Tenant\'s GST registration at this address', type: 'select', options: [['none', 'Not allowed / not needed'], ['tenant', 'Allowed — all GST liability on the tenant']],
+        hint: 'Adds a clause that the owner and property are not liable for the tenant\'s GST, with indemnity, and a consent letter page for the GST portal' },
+      { name: 'owner_gst', label: 'Are you (owner) registered under GST?', type: 'select', options: [['no', 'No'], ['yes', 'Yes — I charge GST on rent']] },
+      { name: 'gst_consent', label: 'Add the GST consent letter (NOC) page', type: 'checkbox' }] },
     { legend: 'Rules', cols: true, fields: [{ name: 'pets', label: 'Pets', type: 'select', options: [['ask', 'With permission'], ['no', 'Not allowed']] }, { name: 'guest_days', label: 'Guests may stay (days)', type: 'number', step: 1 }] },
     { legend: 'Stamp paper & witnesses', cols: true, fields: [{ name: 'stamp', label: 'Stamp paper value / e-stamp no.', full: true }, { name: 'costs_by', label: 'Stamp & registration paid by', type: 'select', full: true, options: [['equal', 'Both equally'], ['tenant', 'Tenant'], ['owner', 'Owner']] },
       { name: 'witness1', label: 'Witness 1 name' }, { name: 'witness1_address', label: 'Witness 1 address' }, { name: 'witness2', label: 'Witness 2 name' }, { name: 'witness2_address', label: 'Witness 2 address' }] },
