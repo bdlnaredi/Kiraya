@@ -1809,8 +1809,15 @@ async function agreementPage(arg) {
     $('#cp').onclick = async () => { const r = await api(`/api/agreements/${agrId}/copy`, { method: 'POST' }); go(`agreement/${tenantId}/${r.id}`); };
     return;
   }
-  let clausesEdited = !!agrId; // a saved draft keeps its clause text unless you rebuild it
-  let dirty = false;
+  // Clauses you changed by hand are kept (by clause) when other details change; everything else is rebuilt.
+  // Changing the language rebuilds every clause in the new language, so one agreement is never half English, half Hindi.
+  const edits = new Map(); // generated clause title -> { title, text } as you edited it
+  const merge = (list) => list.map((c) => (edits.has(c.title) ? { ...edits.get(c.title), key: c.title } : { ...c, key: c.title }));
+  if (agrId && st.generated) {
+    const gen = new Map(st.generated.map((c) => [c.title, c.text]));
+    for (const c of st.clauses) if (gen.get(c.title) !== c.text) edits.set(c.title, { title: c.title, text: c.text });
+  }
+  st.clauses = merge(st.clauses);
   const F = [
     { legend: 'Agreement', cols: true, fields: [{ name: 'lang', label: 'Language of agreement', type: 'select', full: true, options: [['en', 'English'], ['hi', 'हिंदी (Hindi)']] }, { name: 'purpose', label: 'Premises use', type: 'select', options: [['residential', 'Residential'], ['commercial', 'Commercial / shop / office']] },
       { name: 'law', label: 'State law', type: 'select', options: [['rajasthan', 'Rajasthan (Rent Control Act 2001)'], ['mta', 'State with Model Tenancy Act'], ['general', 'Other state (general)']] },
@@ -1839,16 +1846,25 @@ async function agreementPage(arg) {
   const draw = () => {
     view(`<div class="card"><div class="hint" style="margin:0">Filled in from the tenant's profile and rent details. Check everything, read the legal checks, edit any clause, then save to get the PDF. This is a drafting aid, not legal advice; have a lawyer or notary look at it if unsure.</div></div>
       <div class="card"><h2>Legal checks</h2><ul class="list" id="chk">${chkHtml(st.checks)}</ul></div>
-      <div class="card"><form id="agf">${F.map((f) => fieldHtml(f, st.data)).join('')}</form><button class="btn block" id="refresh">↻ Update clauses from these details</button></div>
-      <div class="card"><h2>Clauses <small>${st.clauses.length}</small></h2><div id="cls">${st.clauses.map((c, n) => `<div class="f"><label>${n + 1}. <input value="${esc(c.title)}" data-ct="${n}" style="display:inline-block;width:auto;min-height:30px;padding:4px 8px"></label><textarea data-cx="${n}" style="min-height:110px">${esc(c.text)}</textarea></div>`).join('')}</div></div>
+      <div class="card"><form id="agf">${F.map((f) => fieldHtml(f, st.data)).join('')}</form><div class="hint" style="margin-top:8px">Clauses update by themselves when you change these details.${edits.size ? ` ${edits.size} clause${edits.size > 1 ? 's' : ''} you edited by hand ${edits.size > 1 ? 'are' : 'is'} kept as you wrote ${edits.size > 1 ? 'them' : 'it'}.` : ''}</div>${edits.size ? '<button class="btn block" id="refresh">↺ Undo my clause edits</button>' : ''}</div>
+      <div class="card"><h2>Clauses <small>${st.clauses.length}</small></h2><div id="cls">${st.clauses.map((c, n) => `<div class="f"><label>${n + 1}. ${edits.has(c.key) ? '<span class="pill partial" title="Edited by you">edited</span> ' : ''}<input value="${esc(c.title)}" data-ct="${n}" style="display:inline-block;width:auto;min-height:30px;padding:4px 8px"></label><textarea data-cx="${n}" style="min-height:110px">${esc(c.text)}</textarea></div>`).join('')}</div></div>
       <div class="card" style="position:sticky;bottom:calc(var(--tabs-h) + 8px);z-index:5;box-shadow:0 -4px 16px #0002">
         <div class="hint" style="margin:0 0 8px">${agrId ? `<span class="pill partial">Draft</span> Saved — you can keep changing it until you finalise.` : 'Save as a draft first: you can check the PDF and keep editing. Finalise when everything is right.'}</div>
         <label class="check"><input type="checkbox" id="updt" ${st.data.update_tenant === false ? '' : 'checked'}> Also update the tenant's agreement dates (when finalised)</label>
         <div class="actions"><button class="btn" id="savedraft" style="flex:1">💾 Save draft</button><button class="btn" id="prev" style="flex:1">👁️ Preview PDF</button></div>
         <button class="btn primary block" id="fin" style="margin-top:8px">✓ Finalise agreement</button></div>`);
-    $$('#cls textarea, #cls input').forEach((x) => x.addEventListener('input', () => { clausesEdited = true; dirty = true; }));
-    $('#refresh').onclick = refresh;
-    $$('#agf input, #agf select, #agf textarea').forEach((x) => x.addEventListener('change', () => { dirty = true; if (!clausesEdited) refresh(); }));
+    $$('#cls textarea, #cls input').forEach((x) => x.addEventListener('input', () => {
+      const n = Number(x.dataset.ct ?? x.dataset.cx);
+      edits.set(st.clauses[n].key, { title: $(`[data-ct="${n}"]`).value, text: $(`[data-cx="${n}"]`).value });
+    }));
+    $('#refresh') && ($('#refresh').onclick = async () => { if (await confirmBox('Undo your changes to the clause text and rebuild all clauses from the details?', 'Undo edits')) { edits.clear(); refresh(); } });
+    $$('#agf input, #agf select, #agf textarea').forEach((x) => x.addEventListener('change', async () => {
+      if (x.name === 'lang') {
+        if (edits.size && !(await confirmBox(`Switch the agreement to ${x.value === 'hi' ? 'Hindi' : 'English'}? All clauses are rewritten in that language, so your ${edits.size} hand-edited clause${edits.size > 1 ? 's' : ''} will be replaced.`, 'Switch language'))) { x.value = st.data.lang; return; }
+        edits.clear();
+      }
+      refresh();
+    }));
     $('#savedraft').onclick = () => save(false).then((ok) => ok && toast('Draft saved'));
     $('#prev').onclick = async () => {
       const ok = await save(false); if (!ok) return;
@@ -1866,10 +1882,9 @@ async function agreementPage(arg) {
   const chkHtml = (cs) => cs.map((c) => `<li><div class="main"><div class="s" style="color:var(--ink);font-size:14px">${c.level === 'warn' ? '⚠️' : 'ℹ️'} ${esc(c.text)}</div></div></li>`).join('');
   const formData = () => readForm($('#agf'));
   async function refresh() {
-    if (clausesEdited && !(await confirmBox('Rebuild the clauses? Your changes to the clause text will be lost.', 'Rebuild'))) return;
     const y = window.scrollY;
-    st = await api(`/api/tenants/${tenantId}/agreement-preview`, { body: { data: formData() } }).catch((e) => { fail(e); return st; });
-    clausesEdited = false; draw(); window.scrollTo(0, y);
+    try { const r = await api(`/api/tenants/${tenantId}/agreement-preview`, { body: { data: formData() } }); st = { ...st, ...r, clauses: merge(r.clauses) }; } catch (e) { fail(e); }
+    draw(); window.scrollTo(0, y);
   }
   async function save(finalise) {
     const clauses = st.clauses.map((c, n) => ({ title: $(`[data-ct="${n}"]`).value, text: $(`[data-cx="${n}"]`).value }));
@@ -1877,7 +1892,7 @@ async function agreementPage(arg) {
     try {
       const r = await api(agrId ? `/api/agreements/${agrId}` : `/api/tenants/${tenantId}/agreements`, { method: agrId ? 'PUT' : 'POST', body });
       if (!agrId) { agrId = r.id; history.replaceState(null, '', `#agreement/${tenantId}/${agrId}`); setTop('Edit rent agreement', { back: `tenant/${tenantId}/agreements` }); }
-      st.clauses = clauses; clausesEdited = true; dirty = false;
+      st.clauses = clauses.map((c, n) => ({ ...c, key: st.clauses[n].key }));
       if (!finalise) { const y = window.scrollY; draw(); window.scrollTo(0, y); }
       return true;
     } catch (e) { fail(e); return false; }

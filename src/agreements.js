@@ -103,6 +103,12 @@ function gstEn(d) {
     `(f) Within 30 days of vacating or termination, the Tenant shall get the GST registration cancelled or the premises removed from it as a place of business, and give the Owner proof of this. Until such proof is given, the Owner may withhold the security deposit. The Owner's consent stands withdrawn on termination, and the Tenant agrees that the Owner may inform the GST department in writing that the Tenant no longer occupies the premises.`,
   ].join('\n') }];
 }
+/** True when most clause headings are in the other language (e.g. English clauses in a Hindi agreement). */
+function wrongLanguage(clauses, lang) {
+  if (!clauses?.length) return false;
+  const hindi = clauses.filter((c) => /[\u0900-\u097F]/.test(c.title)).length;
+  return lang === 'hi' ? hindi < clauses.length / 2 : hindi > clauses.length / 2;
+}
 function ord(n) { n = Number(n) || 1; const s = ['th', 'st', 'nd', 'rd']; const v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); }
 
 /** Legal checks shown before printing. */
@@ -204,7 +210,10 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
     const d = normalise(req.body.data || {}, draft(Number(req.params.id)));
     res.json({ data: d, clauses: buildClauses(d), checks: checks(d) });
   }));
-  const cleanClauses = (list, d) => (Array.isArray(list) && list.length ? list.map((c) => ({ title: str(c.title).slice(0, 120), text: str(c.text).slice(0, 6000) })).filter((c) => c.text) : buildClauses(d));
+  const cleanClauses = (list, d) => {
+    const c = Array.isArray(list) && list.length ? list.map((x) => ({ title: str(x.title).slice(0, 120), text: str(x.text).slice(0, 6000) })).filter((x) => x.text) : [];
+    return c.length && !wrongLanguage(c, d.lang) ? c : buildClauses(d); // never save a half-English, half-Hindi agreement
+  };
   const getAgr = (req, need) => {
     const a = db.prepare('SELECT * FROM agreements WHERE id = ?').get(req.params.id);
     const ok = a && (need === 'make' ? canMake(req.user, a.tenant_id) : canRead(req.user, a.tenant_id));
@@ -233,8 +242,9 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
     const a = getAgr(req, 'make');
     if (a.source === 'upload') throw new Error('This agreement was uploaded as a file; it can\'t be edited here');
     const { clauses, ...d } = JSON.parse(a.data);
-    res.json({ id: a.id, tenant_id: a.tenant_id, status: a.status, created_by: a.created_by, created_at: a.created_at, updated_at: a.updated_at, finalised_at: a.finalised_at,
-      data: d, clauses: clauses || buildClauses(d), checks: checks(d) });
+    const generated = buildClauses(d);
+    res.json({ id: a.id, tenant_id: a.tenant_id, status: a.status, generated, created_by: a.created_by, created_at: a.created_at, updated_at: a.updated_at, finalised_at: a.finalised_at,
+      data: d, clauses: clauses && !wrongLanguage(clauses, d.lang) ? clauses : generated, checks: checks(d) });
   }));
   /** Change a draft. A final agreement is locked: make a new one instead. */
   app.put('/api/agreements/:id', anyUser, wrap((req, res) => {
@@ -407,7 +417,7 @@ function agreementPdf(d, isDraft = false) {
   doc.moveDown(0.8);
   para(T.whereas(res));
   doc.moveDown(0.6); para(T.now, { bold: true }); doc.moveDown(0.4);
-  (d.clauses || buildClauses(d)).forEach((c, i) => {
+  (d.clauses && !wrongLanguage(d.clauses, d.lang) ? d.clauses : buildClauses(d)).forEach((c, i) => {
     if (doc.y > 720) doc.addPage();
     doc.font('B').fontSize(fs).text(`${i + 1}. ${c.title}${hi ? '। ' : '. '}`, { continued: true, align: 'justify', lineGap: lg, width: W }).font('R').text(c.text, { align: 'justify', lineGap: lg, width: W });
     doc.moveDown(0.45);
