@@ -38,7 +38,7 @@ function register(app, { anyUser, wrap, saveImage }) {
     const u = req.user;
     if (u.role === 'tenant' && !tenantFeatureOn('vacancies')) throw new Error('This is not turned on yet.');
     const rows = db.prepare(`SELECT u.*, p.name AS pname, p.address AS paddress FROM units u JOIN properties p ON p.id = u.property_id
-      WHERE u.id NOT IN (SELECT unit_id FROM tenants WHERE active = 1 AND unit_id IS NOT NULL) ORDER BY p.name, u.name`).all();
+      WHERE u.merged_into IS NULL AND u.archived = 0 AND u.id NOT IN (SELECT unit_id FROM tenants WHERE active = 1 AND unit_id IS NOT NULL) ORDER BY p.name, u.name`).all();
     res.json(rows.filter((x) => canView(u, x)).map((x) => out(x, u)));
   }));
 

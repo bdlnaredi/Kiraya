@@ -127,6 +127,14 @@ The server address is **never stored in this repo** and is never shown in the ap
 
 Repository secrets needed for the build: `KIRAYA_URL`, `KEYSTORE_BASE64` (the signing key, base64 encoded) and `KEYSTORE_PASSWORD`. Every update must be signed with the same key so it installs over the old version.
 
+## Combined units
+
+To rent neighbouring units as one (for example Shop 1 + Shop 2 as one big shop), open More → Buildings & units and tap **🔗 Combine** on the building.
+1. Tick two or more **vacant** units with the same owner. Rent and deposit start as their total; you can change them.
+2. Kiraya makes one combined unit. It has one tenant, one rent, one bill, one meter reading and one agreement. The agreement's Schedule I says which units were joined.
+3. The units' furniture and photos move to the combined unit, and the parts can no longer be rented on their own.
+4. **Split** turns it back into separate units, with each unit's furniture and photos returned, once nobody rents it. Past tenants keep the combined name in their history.
+
 ## One tenant, several units
 
 When the same person rents more than one unit, open them in Tenants → **Details** → **+ Add another unit** (or **Link an existing tenancy** if you had added them separately before).

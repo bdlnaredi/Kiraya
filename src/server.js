@@ -271,7 +271,7 @@ app.get('/api/dashboard', staffOrOwner, (req, res) => {
     open_tickets: db.prepare(`SELECT k.*, t.name AS tenant_name FROM tickets k LEFT JOIN tenants t ON t.id = k.tenant_id WHERE k.status IN ('open','in_progress')${ku.sql} ORDER BY CASE k.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, k.created_at`).all(...ku.args)
       .map((k) => ({ ...k, unit_label: unitLabel(k.unit_id) })),
     expiring: tenants.filter((t) => t.agreement_end && t.agreement_end <= in30).map((t) => ({ id: t.id, name: t.name, unit_label: t.unit_label, agreement_end: t.agreement_end })),
-    vacant: db.prepare(`SELECT u.*, p.name AS pname, (SELECT file FROM unit_photos ph WHERE ph.unit_id = u.id ORDER BY sort, id LIMIT 1) AS cover, (SELECT COUNT(*) FROM unit_photos ph WHERE ph.unit_id = u.id) AS photo_count FROM units u JOIN properties p ON p.id=u.property_id WHERE u.id NOT IN (SELECT unit_id FROM tenants WHERE active=1 AND unit_id IS NOT NULL)${uu.sql}`).all(...uu.args),
+    vacant: db.prepare(`SELECT u.*, p.name AS pname, (SELECT file FROM unit_photos ph WHERE ph.unit_id = u.id ORDER BY sort, id LIMIT 1) AS cover, (SELECT COUNT(*) FROM unit_photos ph WHERE ph.unit_id = u.id) AS photo_count FROM units u JOIN properties p ON p.id=u.property_id WHERE u.merged_into IS NULL AND u.archived = 0 AND u.id NOT IN (SELECT unit_id FROM tenants WHERE active=1 AND unit_id IS NOT NULL)${uu.sql}`).all(...uu.args),
     readings_pending: db.prepare(`SELECT COUNT(*) c FROM bills b JOIN tenants t ON t.id = b.tenant_id WHERE b.period = ? AND b.elec_rate > 0 AND b.elec_curr IS NULL${tu.sql}`).get(ap, ...tu.args).c,
     readings_period: ap, usage_period: B.usagePeriod(ap),
     rent_in_advance: B.isAdvance(),
@@ -285,7 +285,8 @@ app.get('/api/properties', can('rent', 'tenants', 'repairs', 'expenses'), (req, 
   const props = db.prepare('SELECT * FROM properties ORDER BY name').all();
   const uu = inUnits(req.user, 'u.id');
   const units = db.prepare(`SELECT u.*, t.id AS tenant_id, t.name AS tenant_name, l.name AS landlord_name FROM units u
-    LEFT JOIN tenants t ON t.unit_id = u.id AND t.active = 1 LEFT JOIN landlords l ON l.id = u.landlord_id WHERE 1=1${uu.sql} ORDER BY u.name`).all(...uu.args);
+    LEFT JOIN tenants t ON t.unit_id = u.id AND t.active = 1 LEFT JOIN landlords l ON l.id = u.landlord_id WHERE u.archived = 0${uu.sql} ORDER BY u.name`).all(...uu.args);
+  for (const u of units) if (u.combined) u.parts = units.filter((x) => x.merged_into === u.id).map((x) => ({ id: x.id, name: x.name, rent: x.rent, size_sqft: x.size_sqft }));
   res.json(props.map((p) => ({ ...p, units: units.filter((u) => u.property_id === p.id) })).filter((p) => !scoped(req.user) || p.units.length));
 });
 app.post('/api/properties', owner, wrap((req, res) => {
@@ -310,7 +311,66 @@ app.put('/api/units/:id', owner, wrap((req, res) => {
 }));
 app.delete('/api/units/:id', owner, wrap((req, res) => {
   if (db.prepare('SELECT 1 FROM tenants WHERE unit_id=? AND active=1').get(req.params.id)) throw new Error('A tenant is living in this unit');
+  const u = db.prepare('SELECT * FROM units WHERE id = ?').get(req.params.id);
+  if (u?.merged_into) throw new Error('This unit is part of a combined unit. Split it first.');
+  if (u?.combined) { splitUnit(u); return res.json({ ok: true }); } // deleting a combined unit = splitting it
   db.prepare('DELETE FROM units WHERE id = ?').run(req.params.id); res.json({ ok: true });
+}));
+
+// ---------- combined units ----------
+/** Join vacant units of one building into one rentable unit. Their furniture and photos move to it. */
+app.post('/api/units/combine', owner, wrap((req, res) => {
+  const ids = [...new Set((req.body.unit_ids || []).map(Number).filter(Boolean))];
+  if (ids.length < 2) throw new Error('Choose at least two units to combine');
+  const parts = ids.map((id) => db.prepare('SELECT * FROM units WHERE id = ?').get(id));
+  if (parts.some((u) => !u || u.archived)) throw new Error('Unit not found');
+  if (parts.some((u) => u.merged_into || u.combined)) throw new Error('A unit that is already combined can\'t be combined again. Split it first.');
+  if (new Set(parts.map((u) => u.property_id)).size > 1) throw new Error('Only units in the same building can be combined');
+  if (new Set(parts.map((u) => u.landlord_id || 0)).size > 1) throw new Error('These units have different unit owners, so they can\'t be combined');
+  const busy = parts.filter((u) => db.prepare('SELECT 1 FROM tenants WHERE unit_id = ? AND active = 1').get(u.id));
+  if (busy.length) throw new Error(`${busy.map((u) => u.name).join(', ')} ${busy.length > 1 ? 'have' : 'has'} a tenant. Only vacant units can be combined.`);
+  const sum = (k) => parts.reduce((a, u) => a + (Number(u[k]) || 0), 0);
+  const first = parts[0];
+  const same = (k) => (parts.every((u) => (u[k] || '') === (first[k] || '')) ? first[k] || '' : '');
+  const name = str(req.body.name) || parts.map((u) => u.name).join(' + ');
+  const id = db.transaction(() => {
+    const cid = db.prepare(`INSERT INTO units (property_id, name, rent, deposit, notes, landlord_id, kind, size_sqft, floor, furnishing, combined, show_listing)
+      VALUES (?,?,?,?,?,?,?,?,?,?,1,?)`).run(first.property_id, name, req.body.rent != null && req.body.rent !== '' ? num(req.body.rent) : sum('rent'),
+      req.body.deposit != null && req.body.deposit !== '' ? num(req.body.deposit) : sum('deposit'), str(req.body.notes), first.landlord_id || null, same('kind'), parts.every((u) => Number(u.size_sqft) > 0) ? sum('size_sqft') : 0, same('floor'), same('furnishing'),
+      parts.some((u) => u.show_listing) ? 1 : 0).lastInsertRowid;
+    for (const u of parts) {
+      db.prepare('UPDATE units SET merged_into = ? WHERE id = ?').run(cid, u.id);
+      db.prepare("UPDATE unit_items SET origin_unit_id = unit_id, unit_id = ?, room = ? || ': ' || room WHERE unit_id = ?").run(cid, u.name, u.id);
+      db.prepare('UPDATE unit_photos SET origin_unit_id = unit_id, unit_id = ? WHERE unit_id = ?').run(cid, u.id);
+    }
+    return cid;
+  })();
+  res.json({ id, name });
+}));
+/** Split a combined unit back into its parts (only when no one rents it). Past tenants keep its name in their history. */
+function splitUnit(c) {
+  if (db.prepare('SELECT 1 FROM tenants WHERE unit_id = ? AND active = 1').get(c.id)) throw new Error('Someone rents this combined unit. Move them out first.');
+  const parts = db.prepare('SELECT * FROM units WHERE merged_into = ?').all(c.id);
+  db.transaction(() => {
+    for (const u of parts) {
+      const pre = u.name + ': ';
+      for (const it of db.prepare('SELECT id, room FROM unit_items WHERE unit_id = ? AND origin_unit_id = ?').all(c.id, u.id))
+        db.prepare('UPDATE unit_items SET unit_id = ?, origin_unit_id = NULL, room = ? WHERE id = ?').run(u.id, it.room.startsWith(pre) ? it.room.slice(pre.length) || 'General' : it.room, it.id);
+      db.prepare('UPDATE unit_photos SET unit_id = ?, origin_unit_id = NULL WHERE unit_id = ? AND origin_unit_id = ?').run(u.id, c.id, u.id);
+    }
+    // things added to the combined unit itself go to its first part
+    if (parts[0]) { db.prepare('UPDATE unit_items SET unit_id = ? WHERE unit_id = ?').run(parts[0].id, c.id); db.prepare('UPDATE unit_photos SET unit_id = ? WHERE unit_id = ?').run(parts[0].id, c.id); }
+    db.prepare('UPDATE units SET merged_into = NULL WHERE merged_into = ?').run(c.id);
+    const used = db.prepare('SELECT 1 FROM tenants WHERE unit_id = ?').get(c.id);
+    if (used) db.prepare('UPDATE units SET archived = 1, show_listing = 0 WHERE id = ?').run(c.id); // keep for past tenants' history
+    else db.prepare('DELETE FROM units WHERE id = ?').run(c.id);
+  })();
+}
+app.post('/api/units/:id/split', owner, wrap((req, res) => {
+  const c = db.prepare('SELECT * FROM units WHERE id = ?').get(req.params.id);
+  if (!c?.combined || c.archived) throw new Error('This is not a combined unit');
+  splitUnit(c);
+  res.json({ ok: true });
 }));
 
 // ---------- tenants ----------
@@ -359,6 +419,7 @@ app.post('/api/tenants', can('tenants'), wrap((req, res) => {
     if (scoped(req.user) && !unitOk(req.user, o.unit_id)) throw new Error('Choose one of your units');
     if (!o.unit_id) throw new Error('Choose the unit');
     if (db.prepare('SELECT 1 FROM tenants WHERE unit_id=? AND active=1').get(o.unit_id)) throw new Error('That unit already has a tenant');
+    if (db.prepare('SELECT 1 FROM units WHERE id = ? AND (merged_into IS NOT NULL OR archived = 1)').get(o.unit_id)) throw new Error('That unit is part of a combined unit. Choose the combined unit instead.');
     if (!o.rent) o.rent = db.prepare('SELECT rent FROM units WHERE id=?').get(o.unit_id)?.rent || 0;
     o.rent_revised_on = o.agreement_start || o.move_in || B.today();
     const gid = same.group_id || same.id;
@@ -373,6 +434,7 @@ app.post('/api/tenants', can('tenants'), wrap((req, res) => {
   if (!o.name || (o.phone || '').length !== 10) throw new Error('Name and 10-digit phone are required');
   if (scoped(req.user) && !unitOk(req.user, o.unit_id)) throw new Error('Choose one of your units');
   if (o.unit_id && db.prepare('SELECT 1 FROM tenants WHERE unit_id=? AND active=1').get(o.unit_id)) throw new Error('That unit already has a tenant');
+  if (o.unit_id && db.prepare('SELECT 1 FROM units WHERE id = ? AND (merged_into IS NOT NULL OR archived = 1)').get(o.unit_id)) throw new Error('That unit is part of a combined unit. Choose the combined unit instead.');
   if (db.prepare('SELECT 1 FROM users WHERE phone = ?').get(o.phone)) throw new Error('This phone number is already used by another login');
   if (!o.rent && o.unit_id) o.rent = db.prepare('SELECT rent FROM units WHERE id=?').get(o.unit_id)?.rent || 0;
   o.rent_revised_on = o.agreement_start || o.move_in || B.today();

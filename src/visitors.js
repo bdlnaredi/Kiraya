@@ -129,7 +129,7 @@ function register(app, { can, anyUser, wrap, unitLabel, saveImage, who }) {
 
   app.get('/api/gate/units', gate, (req, res) => {
     res.json(db.prepare(`SELECT u.id, u.name, p.name AS pname, t.name AS tenant, t.phone FROM units u JOIN properties p ON p.id = u.property_id
-      LEFT JOIN tenants t ON t.unit_id = u.id AND t.active = 1 ORDER BY p.name, u.name`).all());
+      LEFT JOIN tenants t ON t.unit_id = u.id AND t.active = 1 WHERE u.merged_into IS NULL AND u.archived = 0 ORDER BY p.name, u.name`).all());
   });
 
   app.post('/api/visitors', gate, wrap((req, res) => {

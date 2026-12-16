@@ -381,7 +381,7 @@ async function tenantsPage() {
 async function tenantForm(t, unitId, sameAs) {
   const props = await api('/api/properties');
   const units = [['', '— No unit —']];
-  for (const p of props) for (const u of p.units) if (!u.tenant_id || (t && u.tenant_id === t.id)) units.push([u.id, `${p.name} – ${u.name} (${rs(u.rent)})`]);
+  for (const p of props) for (const u of p.units) if (!u.merged_into && (!u.tenant_id || (t && u.tenant_id === t.id))) units.push([u.id, `${p.name} – ${u.combined ? '🔗 ' : ''}${u.name} (${rs(u.rent)})`]);
   if (units.length === 1 && !t) toast('Tip: add your building and units first (More → Properties)');
   const v = t ? { ...t } : { unit_id: unitId || '', move_in: todayStr(), agreement_start: todayStr(), due_day: '', hike_pct: 0, hike_months: 11, elec_metered: true, members: 1, hike_note: '' };
   if (!t && unitId) { for (const p of props) for (const u of p.units) if (u.id === unitId) { v.rent = u.rent; v.deposit = u.deposit; } }
@@ -681,11 +681,41 @@ async function logout() { try { const t = window.KirayaApp?.pushToken?.(); if (t
 async function propertiesPage() {
   setTop('Buildings & units', { back: 'more' });
   const [props, owners] = await Promise.all([api('/api/properties'), api('/api/landlords').catch(() => [])]);
-  view(`${props.map((p) => `<div class="card"><h2>${esc(p.name)} <span><button class="btn small" data-ep="${p.id}">Edit</button> <button class="btn small primary" data-au="${p.id}">+ Unit</button></span></h2>
-    ${p.address ? `<div class="hint" style="margin:-6px 0 8px">${esc(p.address)}</div>` : ''}<ul class="list">${p.units.map((u) => `<li><div class="main"><div class="t">${esc(u.name)}</div>
-    <div class="s">Rent ${rs(u.rent)} · Deposit ${rs(u.deposit)} · ${u.tenant_name ? esc(u.tenant_name) : '<span class="green">Vacant</span>'} · 🔑 ${u.landlord_name ? esc(u.landlord_name) : 'You'}</div></div><a class="btn small" href="#furniture/${u.id}">🪑</a><button class="btn small" data-eu="${u.id}">Edit</button></li>`).join('') || '<li class="muted">No units yet</li>'}</ul></div>`).join('') ||
+  const canCombine = (p) => p.units.filter((u) => !u.merged_into && !u.combined && !u.tenant_id).length >= 2;
+  view(`${props.map((p) => `<div class="card"><h2>${esc(p.name)} <span><button class="btn small" data-ep="${p.id}">Edit</button>${isOwner() && canCombine(p) ? ` <button class="btn small" data-cmb="${p.id}">🔗 Combine</button>` : ''} <button class="btn small primary" data-au="${p.id}">+ Unit</button></span></h2>
+    ${p.address ? `<div class="hint" style="margin:-6px 0 8px">${esc(p.address)}</div>` : ''}<ul class="list">${p.units.filter((u) => !u.merged_into).map((u) => `<li style="flex-wrap:wrap"><div class="main"><div class="t" style="white-space:normal">${u.combined ? '🔗 ' : ''}${esc(u.name)}</div>
+    ${u.combined ? `<div class="s" style="white-space:normal">Combined unit, made of: ${u.parts.map((x) => esc(x.name)).join(' + ')}${u.size_sqft ? ` · ${u.size_sqft} sq ft` : ''}</div>` : ''}
+    <div class="s">Rent ${rs(u.rent)} · Deposit ${rs(u.deposit)} · ${u.tenant_name ? esc(u.tenant_name) : '<span class="green">Vacant</span>'} · 🔑 ${u.landlord_name ? esc(u.landlord_name) : 'You'}</div></div><a class="btn small" href="#furniture/${u.id}">🪑</a><button class="btn small" data-eu="${u.id}">Edit</button>${u.combined && !u.tenant_id && isOwner() ? `<button class="btn small" data-split="${u.id}">Split</button>` : ''}</li>`).join('') || '<li class="muted">No units yet</li>'}</ul></div>`).join('') ||
     '<div class="empty">Add your first building — a house, PG, market or complex.</div>'}<button class="btn primary fab" id="ap">+ Building</button>`);
   const findU = (id) => { for (const p of props) for (const u of p.units) if (u.id === id) return u; };
+  $$('[data-cmb]').forEach((b) => (b.onclick = () => {
+    const p = props.find((x) => x.id === Number(b.dataset.cmb));
+    const free = p.units.filter((u) => !u.merged_into && !u.combined && !u.tenant_id);
+    const s = openModal(`<h3>Combine units in ${esc(p.name)}</h3><p class="hint" style="margin-top:-4px">Join neighbouring units to rent them as one — one tenant, one rent, one bill, one agreement. Their furniture and photos move to the combined unit. You can split it back whenever nobody rents it.</p>
+      <form id="cf"><fieldset><legend>Units to join (vacant only)</legend>${free.map((u) => `<label class="check" style="padding:6px 0"><input type="checkbox" name="u${u.id}" data-r="${u.rent}" data-d="${u.deposit}" data-n="${esc(u.name)}" data-o="${u.landlord_id || 0}"> ${esc(u.name)} <span class="muted">· ${rs(u.rent)}${u.landlord_name ? ' · 🔑 ' + esc(u.landlord_name) : ''}</span></label>`).join('')}</fieldset>
+      <div class="f"><label>Name of the combined unit</label><input name="name" placeholder="e.g. Shop 1 + Shop 2"></div>
+      <div class="grid2"><div class="f"><label>Rent ₹</label><input name="rent" type="number" inputmode="decimal"></div><div class="f"><label>Deposit ₹</label><input name="deposit" type="number" inputmode="decimal"></div></div>
+      <div class="hint" id="cfh">Tick two or more units. Rent and deposit start as their total; change them if you like.</div>
+      <div class="actions"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" style="flex:1">Combine</button></div></form>`);
+    const f = $('#cf', s); let touched = { name: false, rent: false, deposit: false };
+    ['name', 'rent', 'deposit'].forEach((k) => f[k].addEventListener('input', () => { touched[k] = true; }));
+    const upd = () => {
+      const on = free.filter((u) => f['u' + u.id].checked);
+      if (!touched.name) f.name.value = on.map((u) => u.name).join(' + ');
+      if (!touched.rent) f.rent.value = on.reduce((a, u) => a + (u.rent || 0), 0) || '';
+      if (!touched.deposit) f.deposit.value = on.reduce((a, u) => a + (u.deposit || 0), 0) || '';
+      const owners = new Set(on.map((u) => u.landlord_id || 0));
+      $('#cfh', s).innerHTML = owners.size > 1 ? '<span class="red">These units have different unit owners, so they can\'t be combined.</span>' : 'Tick two or more units. Rent and deposit start as their total; change them if you like.';
+    };
+    free.forEach((u) => (f['u' + u.id].onchange = upd));
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      const unit_ids = free.filter((u) => f['u' + u.id].checked).map((u) => u.id);
+      try { const r = await api('/api/units/combine', { body: { unit_ids, name: f.name.value, rent: f.rent.value, deposit: f.deposit.value } }); closeModal(); toast(`${r.name} is ready to rent`); route(); } catch (err) { fail(err); }
+    };
+  }));
+  $$('[data-split]').forEach((b) => (b.onclick = async () => { const u = findU(Number(b.dataset.split));
+    if (await confirmBox(`Split ${u.name} back into ${u.parts.map((x) => x.name).join(', ')}? Their furniture and photos go back to each unit.`, 'Split')) { await api(`/api/units/${u.id}/split`, { method: 'POST' }).catch(fail); toast('Split'); route(); } }));
   $('#ap').onclick = () => formModal({ title: 'Add building', fields: [{ name: 'name', label: 'Name', req: true, ph: 'e.g. Main Road Shops' }, { name: 'address', label: 'Address', type: 'textarea' }],
     onSubmit: async (d) => { await api('/api/properties', { body: d }); closeModal(); route(); } });
   $$('[data-ep]').forEach((b) => (b.onclick = () => { const p = props.find((x) => x.id === Number(b.dataset.ep));

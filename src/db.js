@@ -358,6 +358,12 @@ CREATE TABLE IF NOT EXISTS maint_logs (
 addColumn('agreements', 'status', "TEXT DEFAULT 'final'"); // draft = can still be edited; final = locked
 addColumn('agreements', 'finalised_at', 'TEXT');
 addColumn('agreements', 'updated_at', 'TEXT');
+// Combined units: several units (e.g. Shop 1 + Shop 2) joined into one rentable unit; split back later
+addColumn('units', 'merged_into', 'INTEGER'); // set on each part: the combined unit it belongs to
+addColumn('units', 'combined', 'INTEGER DEFAULT 0'); // 1 = this unit is made of other units
+addColumn('units', 'archived', 'INTEGER DEFAULT 0'); // a combined unit that was split again (kept for history)
+addColumn('unit_items', 'origin_unit_id', 'INTEGER'); // furniture moved into a combined unit, and where it came from
+addColumn('unit_photos', 'origin_unit_id', 'INTEGER');
 // Same person renting more than one unit: one tenancy per unit, all sharing a group_id and one login
 addColumn('tenants', 'group_id', 'INTEGER');
 addColumn('sessions', 'tenant_id', 'INTEGER'); // which of their units a tenant is looking at
