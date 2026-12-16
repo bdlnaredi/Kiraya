@@ -1753,17 +1753,50 @@ async function inspectionPage(id) {
 async function agreementsSection(t, el) {
   const list = await api(`/api/tenants/${t.id}/agreements`);
   const canM = STATE.user.role !== 'tenant';
-  el.innerHTML = `<div class="card" style="padding:4px 14px"><ul class="list">${list.map((a) => `<li style="flex-wrap:wrap"><div class="avatar">📜</div><div class="main"><div class="t">${niceDate(a.start)} → ${niceDate(a.end)} ${a.status === 'draft' ? '<span class="pill partial">Draft</span>' : canM ? '<span class="pill paid">Final</span>' : ''}</div>
+  const upl = (a) => `<li style="flex-wrap:wrap"><div class="avatar">📎</div><div class="main"><div class="t" style="white-space:normal">${a.start ? `${niceDate(a.start)} → ${niceDate(a.end)}` : 'Rent agreement'} <span class="pill">Uploaded</span>${canM && a.status === 'private' ? ' <span class="pill due">Hidden from tenant</span>' : ''}</div>
+      <div class="s">${a.note ? esc(a.note) + ' · ' : ''}Uploaded by ${esc(a.created_by)} · ${niceDate(a.created_at.slice(0, 10))}</div></div>
+      <div class="actions" style="width:100%;margin:6px 0 4px;justify-content:flex-end"><a class="btn small primary" target="_blank" href="/api/agreements/${a.id}/pdf">PDF</a>${canM ? `<button class="btn small" data-ashare="${a.id}" data-on="${a.status === 'private' ? 1 : 0}">${a.status === 'private' ? 'Show to tenant' : 'Hide from tenant'}</button><button class="btn small danger" data-adel="${a.id}">✕</button>` : ''}</div></li>`;
+  el.innerHTML = `<div class="card" style="padding:4px 14px"><ul class="list">${list.map((a) => a.source === 'upload' ? upl(a) : `<li style="flex-wrap:wrap"><div class="avatar">📜</div><div class="main"><div class="t" style="white-space:normal">${niceDate(a.start)} → ${niceDate(a.end)} ${a.status === 'draft' ? '<span class="pill partial">Draft</span>' : canM ? '<span class="pill paid">Final</span>' : ''}</div>
       <div class="s">${a.status === 'draft' ? `Not final yet — you can still change it${a.updated_at ? ' · edited ' + niceDate(a.updated_at.slice(0, 10)) : ''}` : `Made by ${esc(a.created_by)} · ${niceDate((a.finalised_at || a.created_at).slice(0, 10))}`}</div></div>
       <div class="actions" style="width:100%;margin:6px 0 4px;justify-content:flex-end">${a.status === 'draft' ? `<button class="btn small primary" data-aed="${a.id}">✏️ Edit</button><a class="btn small" target="_blank" href="/api/agreements/${a.id}/pdf">Preview PDF</a><button class="btn small" data-afin="${a.id}">✓ Finalise</button>`
         : `<a class="btn small primary" target="_blank" href="/api/agreements/${a.id}/pdf">PDF</a>${canM ? `<button class="btn small" data-acopy="${a.id}">Copy to new draft</button>` : ''}`}${canM ? `<button class="btn small danger" data-adel="${a.id}">✕</button>` : ''}</div></li>`).join('') || '<li class="empty">No rent agreement made in Kiraya yet</li>'}</ul></div>
-    ${canM ? '<button class="btn primary block" id="newagr">📜 Make rent agreement</button>' : ''}`;
+    ${canM ? '<div class="actions"><button class="btn primary" id="newagr" style="flex:1">📜 Make rent agreement</button><button class="btn" id="upagr" style="flex:1">📎 Upload agreement</button></div>' : ''}`;
   const again = () => agreementsSection(t, el);
+  $('#upagr', el) && ($('#upagr', el).onclick = () => uploadAgreement(t, again));
+  $$('[data-ashare]', el).forEach((b) => (b.onclick = async () => { await api(`/api/agreements/${b.dataset.ashare}/share`, { body: { share: b.dataset.on === '1' } }).catch(fail); again(); }));
   $('#newagr', el) && ($('#newagr', el).onclick = () => go(`agreement/${t.id}`));
   $$('[data-aed]', el).forEach((b) => (b.onclick = () => go(`agreement/${t.id}/${b.dataset.aed}`)));
   $$('[data-afin]', el).forEach((b) => (b.onclick = async () => { if (await confirmBox('Finalise this agreement? After this it can\'t be changed, and the tenant can see and download it.', 'Finalise')) { await api(`/api/agreements/${b.dataset.afin}/finalise`, { method: 'POST' }).catch(fail); toast('Agreement is final'); again(); } }));
   $$('[data-acopy]', el).forEach((b) => (b.onclick = async () => { const r = await api(`/api/agreements/${b.dataset.acopy}/copy`, { method: 'POST' }).catch(fail); if (r) go(`agreement/${t.id}/${r.id}`); }));
   $$('[data-adel]', el).forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this saved agreement?', 'Delete')) { await api('/api/agreements/' + b.dataset.adel, { method: 'DELETE' }); again(); } }));
+}
+/** Upload an agreement made outside Kiraya (on paper, at a lawyer's, another app): a PDF, or photos of its pages. */
+function uploadAgreement(t, after) {
+  const s = openModal(`<h3>Upload rent agreement</h3><p class="hint" style="margin-top:-4px">For an agreement made outside Kiraya. Choose its PDF, or take / choose photos of every page in order: they are joined into one PDF.</p>
+    <form id="uf"><div class="f"><label>PDF or photos of the pages</label><input type="file" id="ufiles" accept="application/pdf,image/jpeg,image/png" multiple></div><div id="ulist" class="hint"></div>
+      <div class="grid2"><div class="f"><label>Agreement from</label><input type="date" name="start" value="${esc(t.agreement_start || '')}"></div><div class="f"><label>Agreement till</label><input type="date" name="end" value="${esc(t.agreement_end || '')}"></div></div>
+      <div class="f"><label>Note (optional)</label><input name="note" placeholder="e.g. Notarised, e-stamp no. RJ123…"></div>
+      <label class="check"><input type="checkbox" name="share" checked> Tenant can see and download it</label>
+      <label class="check"><input type="checkbox" name="update_tenant" checked> Also update the tenant's agreement dates</label>
+      <div class="actions"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" style="flex:1" id="ugo">Upload</button></div></form>`);
+  let picked = [];
+  const inp = $('#ufiles', s);
+  inp.onchange = () => {
+    picked = picked.concat([...inp.files]); inp.value = '';
+    $('#ulist', s).innerHTML = picked.length ? `${picked.length} file${picked.length > 1 ? 's' : ''}: ${picked.map((f, i) => `${i + 1}. ${esc(f.name)}`).join(', ')} <a href="#" id="uclr">clear</a>${picked.some((f) => f.type.startsWith('image')) ? '<br>Add more photos with the button above if pages are missing.' : ''}` : '';
+    $('#uclr', s) && ($('#uclr', s).onclick = (e) => { e.preventDefault(); picked = []; inp.onchange(); });
+  };
+  $('#uf', s).onsubmit = async (e) => {
+    e.preventDefault();
+    if (!picked.length) return toast('Choose the PDF or page photos', true);
+    const btn = $('#ugo', s); btn.disabled = true; btn.textContent = 'Uploading…';
+    try {
+      const files = [];
+      for (const f of picked) files.push(await fileToDataUrl(f));
+      await api(`/api/tenants/${t.id}/agreements/upload`, { body: { ...readForm(e.target), files } });
+      closeModal(); toast('Agreement uploaded'); after();
+    } catch (err) { fail(err); btn.disabled = false; btn.textContent = 'Upload'; }
+  };
 }
 async function agreementPage(arg) {
   const [tenantId, firstId] = String(arg).split('~');

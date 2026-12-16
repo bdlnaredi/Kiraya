@@ -24,7 +24,7 @@ const { notify } = PUSH;
 
 const app = express();
 app.set('trust proxy', true);
-app.use(express.json({ limit: '12mb' }));
+app.use(express.json({ limit: '40mb' })); // scanned agreements can be many photos
 app.use(cookieParser());
 app.use(express.static(path.join(__dirname, '..', 'public')));
 
@@ -558,7 +558,7 @@ app.post('/api/tickets/:id/comments', anyUser, wrap((req, res) => {
 }));
 app.get('/uploads/:file', anyUser, (req, res) => {
   const f = path.basename(req.params.file);
-  const prof = PR.canOpenFile(req.user, f) ?? canOpenVisitorPhoto(req.user, f) ?? canOpenUnitPhoto(req.user, f) ?? canOpenInspectionPhoto(req.user, f); // profile, ID and visitor photos have their own rules
+  const prof = canOpenAgreementFile(req.user, f) ?? PR.canOpenFile(req.user, f) ?? canOpenVisitorPhoto(req.user, f) ?? canOpenUnitPhoto(req.user, f) ?? canOpenInspectionPhoto(req.user, f); // profile, ID and visitor photos have their own rules
   if (prof === false) return res.status(404).end();
   if (prof === true) return res.set('Cache-Control', 'private, max-age=86400').sendFile(path.join(UPLOADS, f), (e) => e && res.status(404).end());
   if (req.user.role === 'staff' && !req.user.perms.includes('repairs')) return res.status(404).end();
@@ -590,7 +590,7 @@ COMM.register(app, { owner, anyUser, wrap, saveImage, unitLabel });
 HELP.register(app, { owner, anyUser, wrap, saveImage, unitLabel });
 AMEN.register(app, { owner, anyUser, can, wrap, unitLabel, tenantOk });
 const canOpenUnitPhoto = LIST.register(app, { anyUser, wrap, saveImage });
-AGR.register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk });
+const canOpenAgreementFile = AGR.register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk });
 const canOpenInspectionPhoto = INS.register(app, { anyUser, wrap, saveImage, unitLabel, tenantOk });
 const ops = OPS.register(app, { anyUser, wrap, saveImage, unitLabel });
 

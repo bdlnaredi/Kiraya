@@ -11,6 +11,9 @@
  * The person can edit every clause before printing. This is a drafting aid, not legal advice. */
 const PDFDocument = require('pdfkit');
 const path = require('path');
+const fs = require('fs');
+const crypto = require('crypto');
+const { DATA_DIR } = require('./db');
 const { db, getSettings } = require('./db');
 const HI = require('./agreement-hi');
 const FONT_HI = path.join(__dirname, '..', 'fonts', 'NotoSerifDevanagari-Regular.ttf');
@@ -206,7 +209,7 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
   const getAgr = (req, need) => {
     const a = db.prepare('SELECT * FROM agreements WHERE id = ?').get(req.params.id);
     const ok = a && (need === 'make' ? canMake(req.user, a.tenant_id) : canRead(req.user, a.tenant_id));
-    if (!ok || (req.user.role === 'tenant' && a.status === 'draft')) throw new Error('Agreement not found');
+    if (!ok || (req.user.role === 'tenant' && a.status !== 'final')) throw new Error('Agreement not found');
     return a;
   };
   const finalise = (a, d) => {
@@ -229,6 +232,7 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
   /** Open a saved agreement for editing (form details + its clauses as they were saved). */
   app.get('/api/agreements/:id', anyUser, wrap((req, res) => {
     const a = getAgr(req, 'make');
+    if (a.source === 'upload') throw new Error('This agreement was uploaded as a file; it can\'t be edited here');
     const { clauses, ...d } = JSON.parse(a.data);
     res.json({ id: a.id, tenant_id: a.tenant_id, status: a.status, created_by: a.created_by, created_at: a.created_at, updated_at: a.updated_at, finalised_at: a.finalised_at,
       data: d, clauses: clauses || buildClauses(d), checks: checks(d) });
@@ -246,34 +250,81 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
   }));
   app.post('/api/agreements/:id/finalise', anyUser, wrap((req, res) => {
     const a = getAgr(req, 'make');
-    if (a.status !== 'draft') throw new Error('Already final');
+    if (a.status !== 'draft' || a.source === 'upload') throw new Error('Already final');
     finalise(a, JSON.parse(a.data));
     res.json({ ok: true });
   }));
   /** A final agreement can be copied into a new draft (e.g. for renewal or to correct it). */
   app.post('/api/agreements/:id/copy', anyUser, wrap((req, res) => {
     const a = getAgr(req, 'make');
+    if (a.source === 'upload') throw new Error('An uploaded agreement can\'t be copied; make a new one');
     const id = db.prepare("INSERT INTO agreements (tenant_id, data, start, end, created_by, status) VALUES (?,?,?,?,?, 'draft')")
       .run(a.tenant_id, a.data, a.start, a.end, req.user.role === 'owner' ? 'Owner' : req.user.name).lastInsertRowid;
     res.json({ id });
   }));
+  /** Upload an agreement made outside Kiraya: one PDF, or photos of its pages (made into one PDF). */
+  app.post('/api/tenants/:id/agreements/upload', anyUser, wrap(async (req, res) => {
+    const tid = Number(req.params.id);
+    if (!canMake(req.user, tid)) throw new Error('Tenant not found');
+    const b = req.body;
+    const files = (Array.isArray(b.files) ? b.files : []).filter(Boolean);
+    if (!files.length) throw new Error('Choose the agreement PDF or photos of its pages');
+    if (files.length > 40) throw new Error('At most 40 pages');
+    const parsed = files.map((f) => {
+      const m = /^data:(image\/(jpeg|png|webp)|application\/pdf);base64,(.+)$/.exec(f);
+      if (!m) throw new Error('Only a PDF or photos (JPG / PNG) can be uploaded');
+      return { pdf: m[1] === 'application/pdf', type: m[2], buf: Buffer.from(m[3], 'base64') };
+    });
+    let out;
+    if (parsed.length === 1 && parsed[0].pdf) out = parsed[0].buf;
+    else {
+      if (parsed.some((x) => x.pdf)) throw new Error('Upload either one PDF, or photos of the pages — not both');
+      if (parsed.some((x) => x.type === 'webp')) throw new Error('Please use JPG or PNG photos');
+      out = await imagesToPdf(parsed.map((x) => x.buf));
+    }
+    if (out.length > 25 * 1024 * 1024) throw new Error('File is too big (max 25 MB)');
+    const name = `agr-${Date.now()}-${crypto.randomBytes(8).toString('hex')}.pdf`;
+    fs.writeFileSync(path.join(DATA_DIR, 'uploads', name), out);
+    const start = /^\d{4}-\d{2}-\d{2}$/.test(b.start) ? b.start : null;
+    const end = /^\d{4}-\d{2}-\d{2}$/.test(b.end) ? b.end : null;
+    const share = b.share === true || b.share === 'true';
+    const id = db.prepare("INSERT INTO agreements (tenant_id, data, start, end, created_by, status, source, file, note, finalised_at) VALUES (?, '{}', ?, ?, ?, ?, 'upload', ?, ?, datetime('now','localtime'))")
+      .run(tid, start, end, req.user.role === 'owner' ? 'Owner' : req.user.name, share ? 'final' : 'private', name, str(b.note).slice(0, 300)).lastInsertRowid;
+    if (b.update_tenant && start && end) db.prepare('UPDATE tenants SET agreement_start = ?, agreement_end = ? WHERE id = ?').run(start, end, tid);
+    res.json({ id });
+  }));
+  /** Show / hide an uploaded agreement for the tenant. */
+  app.post('/api/agreements/:id/share', anyUser, wrap((req, res) => {
+    const a = getAgr(req, 'make');
+    if (a.source !== 'upload') throw new Error('Only uploaded agreements can be hidden');
+    db.prepare('UPDATE agreements SET status = ? WHERE id = ?').run(req.body.share ? 'final' : 'private', a.id);
+    res.json({ ok: true });
+  }));
   app.get('/api/tenants/:id/agreements', anyUser, wrap((req, res) => {
     if (!canRead(req.user, req.params.id)) throw new Error('Tenant not found');
     const tenant = req.user.role === 'tenant';
-    res.json(db.prepare(`SELECT id, start, end, created_by, created_at, status, finalised_at, updated_at FROM agreements WHERE tenant_id = ? ${tenant ? "AND status = 'final'" : ''} ORDER BY id DESC`).all(req.params.id));
+    res.json(db.prepare(`SELECT id, start, end, created_by, created_at, status, finalised_at, updated_at, source, note FROM agreements WHERE tenant_id = ? ${tenant ? "AND status = 'final'" : ''} ORDER BY id DESC`).all(req.params.id));
   }));
   app.delete('/api/agreements/:id', anyUser, wrap((req, res) => {
     const a = db.prepare('SELECT tenant_id FROM agreements WHERE id = ?').get(req.params.id);
     if (!a || !canMake(req.user, a.tenant_id)) throw new Error('Not found');
+    const f = db.prepare('SELECT file FROM agreements WHERE id = ?').get(req.params.id)?.file;
+    if (f) fs.rm(path.join(DATA_DIR, 'uploads', path.basename(f)), () => {});
     db.prepare('DELETE FROM agreements WHERE id = ?').run(req.params.id); res.json({ ok: true });
   }));
 
   app.get('/api/agreements/:id/pdf', anyUser, wrap(async (req, res) => {
     const a = getAgr(req, 'read');
+    if (a.source === 'upload') {
+      const name = `Rent-Agreement-${a.start || a.id}.pdf`;
+      return res.type('pdf').set('Content-Disposition', `inline; filename="${name}"`).sendFile(path.join(DATA_DIR, 'uploads', path.basename(a.file)), (e) => e && !res.headersSent && res.status(404).end());
+    }
     const d = JSON.parse(a.data);
     const buf = await agreementPdf(d, a.status === 'draft');
     res.type('pdf').set('Content-Disposition', `inline; filename="Rent-Agreement-${(d.tenant_name || 'tenant').replace(/[^\w]+/g, '_')}.pdf"`).send(buf);
   }));
+  /** Uploaded agreement files are only opened through /api/agreements/:id/pdf. */
+  return (user, file) => (/^agr-/.test(file) ? false : null);
 }
 
 const EN = {
@@ -319,6 +370,19 @@ function consentText(d, hi) {
     ],
     place: `Place: ${d.city || '________'}`, date: `Date: ${fmtDate(d.date)}`, sign: 'Signature (Owner)', name: `Name: ${d.owner_name || ''}`,
   };
+}
+
+/** Photos of agreement pages -> one PDF, each photo fitted to an A4 page. */
+function imagesToPdf(bufs) {
+  const doc = new PDFDocument({ size: 'A4', margin: 0, autoFirstPage: false });
+  const chunks = []; doc.on('data', (c) => chunks.push(c));
+  const done = new Promise((r) => doc.on('end', () => r(Buffer.concat(chunks))));
+  for (const b of bufs) {
+    doc.addPage({ size: 'A4', margin: 0 });
+    try { doc.image(b, 12, 12, { fit: [571, 818], align: 'center', valign: 'center' }); } catch { throw new Error('One of the photos could not be read'); }
+  }
+  doc.end();
+  return done;
 }
 
 function agreementPdf(d, isDraft = false) {

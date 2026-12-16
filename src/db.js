@@ -358,6 +358,9 @@ CREATE TABLE IF NOT EXISTS maint_logs (
 addColumn('agreements', 'status', "TEXT DEFAULT 'final'"); // draft = can still be edited; final = locked
 addColumn('agreements', 'finalised_at', 'TEXT');
 addColumn('agreements', 'updated_at', 'TEXT');
+addColumn('agreements', 'source', "TEXT DEFAULT 'app'"); // app = made in Kiraya; upload = PDF / scan of an agreement made outside
+addColumn('agreements', 'file', 'TEXT');
+addColumn('agreements', 'note', "TEXT DEFAULT ''");
 addColumn('tickets', 'vendor_id', 'INTEGER REFERENCES vendors(id) ON DELETE SET NULL');
 addColumn('expenses', 'vendor_id', 'INTEGER REFERENCES vendors(id) ON DELETE SET NULL');
 
