@@ -358,6 +358,9 @@ CREATE TABLE IF NOT EXISTS maint_logs (
 addColumn('agreements', 'status', "TEXT DEFAULT 'final'"); // draft = can still be edited; final = locked
 addColumn('agreements', 'finalised_at', 'TEXT');
 addColumn('agreements', 'updated_at', 'TEXT');
+// Meter reading taken before the bill it belongs to exists: kept here and put on that bill when it is made
+addColumn('tenants', 'next_reading', 'REAL');
+addColumn('tenants', 'next_reading_on', 'TEXT');
 // Combined units: several units (e.g. Shop 1 + Shop 2) joined into one rentable unit; split back later
 addColumn('units', 'merged_into', 'INTEGER'); // set on each part: the combined unit it belongs to
 addColumn('units', 'combined', 'INTEGER DEFAULT 0'); // 1 = this unit is made of other units

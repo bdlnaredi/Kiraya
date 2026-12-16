@@ -21,8 +21,12 @@ function shiftPeriod(p, n) { const [y, m] = p.split('-').map(Number); const d = 
 const prevPeriod = (p) => shiftPeriod(p, -1);
 const nextPeriod = (p) => shiftPeriod(p, 1);
 const isAdvance = (s) => (s || getSettings()).rent_in_advance !== '0';
-/** Month whose electricity a bill charges: the month before when rent is paid in advance. */
-const usagePeriod = (period, s) => (isAdvance(s) ? prevPeriod(period) : period);
+/** Month whose electricity a bill charges: always the last COMPLETE month before the bill is made, so its meter
+ *  reading can be on the bill. Rent in advance: the January bill (due late December) charges November;
+ *  monthly rent: the January bill (due early January) charges December. */
+const usagePeriod = (period, s) => shiftPeriod(period, isAdvance(s) ? -2 : -1);
+/** The bill month that charges a given month's electricity. */
+const billForUsage = (usage, s) => shiftPeriod(usage, isAdvance(s) ? 2 : 1);
 /** Due date of a tenant's bill. Advance: day N of the month BEFORE the bill's month (Dec rent due 25 Nov). */
 function dueDateFor(t, period, s) {
   const adv = isAdvance(s);
@@ -86,6 +90,11 @@ function generateBills(period = currentPeriod(), { onlyDueSoon = false } = {}) {
       const info = ins.run(t.id, period, rent, t.elec_metered ? t.last_reading : null, t.elec_metered ? rate : 0,
         t.water_charge || 0, t.maintenance_charge || 0, due);
       recalcBill(info.lastInsertRowid);
+      // a reading entered before this bill existed goes on it now
+      if (t.elec_metered && t.next_reading != null && t.next_reading >= Number(t.last_reading || 0)) {
+        setReading(info.lastInsertRowid, t.next_reading);
+        db.prepare('UPDATE tenants SET next_reading = NULL, next_reading_on = NULL WHERE id = ?').run(t.id);
+      }
       created++;
     }
   });
@@ -107,6 +116,43 @@ function setReading(billId, curr) {
   // Move the tenant's meter forward only if this is their latest bill
   const latest = db.prepare('SELECT id FROM bills WHERE tenant_id = ? ORDER BY period DESC LIMIT 1').get(b.tenant_id);
   if (latest && latest.id === b.id) db.prepare('UPDATE tenants SET last_reading = ? WHERE id = ?').run(curr, b.tenant_id);
+}
+
+/** The month whose electricity is being read now (the month just ended) and the bill month it goes on. */
+function readingTarget(s = getSettings()) {
+  const usage = prevPeriod(currentPeriod());
+  return { usage, period: billForUsage(usage, s) };
+}
+/** Enter a meter reading for a tenant: goes on the bill that charges last month's electricity,
+ *  or is kept until that bill is made. */
+function enterReading(tenantId, value) {
+  const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+  if (!t || !t.active) throw new Error('Tenant not found');
+  if (!t.elec_metered) throw new Error(`${t.name}: electricity is not billed by meter (turn it on in Edit)`);
+  const v = Number(value);
+  if (!Number.isFinite(v) || v < 0) throw new Error('Enter the reading shown on the meter');
+  const { period } = readingTarget();
+  const bill = db.prepare('SELECT * FROM bills WHERE tenant_id = ? AND period = ?').get(t.id, period);
+  if (bill && bill.elec_rate > 0) {
+    setReading(bill.id, v);
+    db.prepare('UPDATE tenants SET next_reading = NULL, next_reading_on = NULL WHERE id = ?').run(t.id);
+    return { on: 'bill', period, bill_id: bill.id };
+  }
+  if (v < Number(t.last_reading || 0)) throw new Error(`${t.name}: reading ${v} is less than the previous reading ${t.last_reading}`);
+  db.prepare('UPDATE tenants SET next_reading = ?, next_reading_on = ? WHERE id = ?').run(v, today(), t.id);
+  return { on: 'kept', period };
+}
+/** Meter readings to take now, for every metered tenant. */
+function readingsList(tenantIds) {
+  const { usage, period } = readingTarget();
+  return { usage_period: usage, bill_period: period, tenants: tenantIds.map((id) => {
+    const t = db.prepare('SELECT id, name, unit_id, last_reading, next_reading, next_reading_on FROM tenants WHERE id = ?').get(id);
+    const bill = db.prepare('SELECT id, elec_prev, elec_curr, elec_units, elec_amount, elec_rate FROM bills WHERE tenant_id = ? AND period = ?').get(id, period);
+    const onBill = bill && bill.elec_rate > 0;
+    return { tenant_id: id, name: t.name, unit_id: t.unit_id, prev: onBill ? Number(bill.elec_prev || 0) : Number(t.last_reading || 0),
+      value: onBill ? bill.elec_curr : t.next_reading, bill_id: onBill ? bill.id : null, units: onBill ? bill.elec_units : null, amount: onBill ? bill.elec_amount : null,
+      done: onBill ? bill.elec_curr != null : t.next_reading != null };
+  }) };
 }
 
 /** Ledger: bills + confirmed payments, oldest first, with paid status per bill (FIFO). */
@@ -175,4 +221,4 @@ function depositInfo(t) {
     refunded: r2(t.deposit_refunded || 0), held: r2(Math.max(0, received - (t.deposit_refunded || 0))) };
 }
 
-module.exports = { depositInfo, prevPeriod, nextPeriod, isAdvance, usagePeriod, dueDateFor, today, currentPeriod, generateBills, setReading, recalcBill, tenantLedger, applyLateFees, r2, addMonths };
+module.exports = { readingTarget, enterReading, readingsList, billForUsage, depositInfo, prevPeriod, nextPeriod, isAdvance, usagePeriod, dueDateFor, today, currentPeriod, generateBills, setReading, recalcBill, tenantLedger, applyLateFees, r2, addMonths };

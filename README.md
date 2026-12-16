@@ -127,6 +127,14 @@ The server address is **never stored in this repo** and is never shown in the ap
 
 Repository secrets needed for the build: `KIRAYA_URL`, `KEYSTORE_BASE64` (the signing key, base64 encoded) and `KEYSTORE_PASSWORD`. Every update must be signed with the same key so it installs over the old version.
 
+## Electricity (sub-meters)
+
+Each bill charges the electricity of the **last full month**, so the meter reading can be on the bill before it is due:
+- With rent in advance, the January rent bill (due in late December) carries November's units.
+- With monthly rent, the January bill (due in early January) carries December's units.
+
+Read the meters at the start of each month and enter them in **Bills → Meter readings** (the home screen reminds you). If the bill is already made, the units and amount are added to it straight away. If not, the reading is kept and added when the bill is made. A reading can also be changed by tapping a bill.
+
 ## Combined units
 
 To rent neighbouring units as one (for example Shop 1 + Shop 2 as one big shop), open More → Buildings & units and tap **🔗 Combine** on the building.

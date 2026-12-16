@@ -272,8 +272,11 @@ app.get('/api/dashboard', staffOrOwner, (req, res) => {
       .map((k) => ({ ...k, unit_label: unitLabel(k.unit_id) })),
     expiring: tenants.filter((t) => t.agreement_end && t.agreement_end <= in30).map((t) => ({ id: t.id, name: t.name, unit_label: t.unit_label, agreement_end: t.agreement_end })),
     vacant: db.prepare(`SELECT u.*, p.name AS pname, (SELECT file FROM unit_photos ph WHERE ph.unit_id = u.id ORDER BY sort, id LIMIT 1) AS cover, (SELECT COUNT(*) FROM unit_photos ph WHERE ph.unit_id = u.id) AS photo_count FROM units u JOIN properties p ON p.id=u.property_id WHERE u.merged_into IS NULL AND u.archived = 0 AND u.id NOT IN (SELECT unit_id FROM tenants WHERE active=1 AND unit_id IS NOT NULL)${uu.sql}`).all(...uu.args),
-    readings_pending: db.prepare(`SELECT COUNT(*) c FROM bills b JOIN tenants t ON t.id = b.tenant_id WHERE b.period = ? AND b.elec_rate > 0 AND b.elec_curr IS NULL${tu.sql}`).get(ap, ...tu.args).c,
-    readings_period: ap, usage_period: B.usagePeriod(ap),
+    ...(() => { // meter readings for last month's electricity, from the 1st of the month
+      const ids = db.prepare(`SELECT t.id FROM tenants t WHERE t.active = 1 AND t.elec_metered = 1${tu.sql}`).all(...tu.args).map((r) => r.id);
+      const r = B.readingsList(ids);
+      return { readings_pending: r.tenants.filter((x) => !x.done).length, readings_period: r.bill_period, usage_period: r.usage_period };
+    })(),
     rent_in_advance: B.isAdvance(),
     gdrive: { connected: G.status().connected, last_backup: getSettings().gdrive_last_backup, last_error: getSettings().gdrive_last_error },
     bills_generated: !!db.prepare('SELECT 1 FROM bills WHERE period = ?').get(period),
@@ -581,12 +584,28 @@ app.put('/api/bills/:id', can('rent'), wrap((req, res) => {
   db.prepare('UPDATE bills SET rent=?, water=?, maintenance=?, other=?, other_note=?, late_fee=?, elec_rate=?, due_date=? WHERE id=?')
     .run(num(b.rent, cur.rent), num(b.water, cur.water), num(b.maintenance, cur.maintenance), num(b.other, cur.other), str(b.other_note ?? cur.other_note),
       num(b.late_fee, cur.late_fee), num(b.elec_rate, cur.elec_rate), date(b.due_date) || cur.due_date, cur.id);
-  if (cur.elec_curr != null) B.setReading(cur.id, cur.elec_curr); else B.recalcBill(cur.id);
-  if ('elec_prev' in b && b.elec_prev !== '' && b.elec_prev != null) {
-    db.prepare('UPDATE bills SET elec_prev = ? WHERE id = ?').run(num(b.elec_prev), cur.id);
-    const c = db.prepare('SELECT elec_curr FROM bills WHERE id=?').get(cur.id).elec_curr; if (c != null) B.setReading(cur.id, c);
-  }
+  if ('elec_prev' in b && b.elec_prev !== '' && b.elec_prev != null) db.prepare('UPDATE bills SET elec_prev = ? WHERE id = ?').run(num(b.elec_prev), cur.id);
+  // the current reading typed in the bill form (was ignored before, leaving electricity at 0)
+  const curr = 'elec_curr' in b && b.elec_curr !== '' && b.elec_curr != null ? num(b.elec_curr) : cur.elec_curr;
+  if (curr != null) B.setReading(cur.id, curr); else B.recalcBill(cur.id);
   res.json({ ok: true });
+}));
+/** Meter readings for every metered tenant: last month's electricity, put on the bill that charges it. */
+app.get('/api/readings', can('rent'), (req, res) => {
+  const tu = inUnits(req.user, 't.unit_id');
+  const ids = db.prepare(`SELECT t.id FROM tenants t WHERE t.active = 1 AND t.elec_metered = 1${tu.sql} ORDER BY t.name`).all(...tu.args).map((r) => r.id);
+  const r = B.readingsList(ids);
+  r.tenants.forEach((x) => { x.unit_label = unitLabel(x.unit_id); });
+  res.json({ ...r, rent_in_advance: B.isAdvance() });
+});
+app.post('/api/readings', can('rent'), wrap((req, res) => {
+  const out = []; const errors = [];
+  for (const [tid, v] of Object.entries(req.body.readings || {})) {
+    if (v === '' || v == null) continue;
+    if (!tenantOk(req.user, Number(tid))) continue;
+    try { out.push({ tenant_id: Number(tid), ...B.enterReading(Number(tid), v) }); } catch (e) { errors.push(e.message); }
+  }
+  res.json({ saved: out.length, on_bill: out.filter((x) => x.on === 'bill').length, kept: out.filter((x) => x.on === 'kept').length, errors });
 }));
 app.post('/api/bills/:id/reading', can('rent'), wrap((req, res) => {
   const bl = db.prepare('SELECT tenant_id FROM bills WHERE id = ?').get(req.params.id); if (!bl || !tenantOk(req.user, bl.tenant_id)) throw new Error('Bill not found');

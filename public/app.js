@@ -279,7 +279,7 @@ async function ownerHome() {
   const pct = d.billed ? Math.min(100, Math.round((d.collected / d.billed) * 100)) : 0;
   view(`
     ${!d.bills_generated ? `<div class="card" style="border-color:var(--amber)"><h2>Bills for ${monthName(d.period)} are not made yet</h2><button class="btn primary" id="gen">Make bills now</button></div>` : ''}
-    ${d.readings_pending ? `<div class="card"><h2>${d.readings_pending} meter reading${d.readings_pending > 1 ? 's' : ''} to enter</h2><p class="hint" style="margin-top:-4px">Electricity used in ${monthName(d.usage_period)}, charged on the ${monthName(d.readings_period)} bills</p><a class="btn primary" href="#bills">Enter readings</a></div>` : ''}
+    ${d.readings_pending ? `<div class="card"><h2>${d.readings_pending} meter reading${d.readings_pending > 1 ? 's' : ''} to enter</h2><p class="hint" style="margin-top:-4px">Electricity used in ${monthName(d.usage_period)}, charged on the ${monthName(d.readings_period)} bills</p><button class="btn primary" onclick="readingsModal()">Enter readings</button></div>` : ''}
     ${!d.gdrive ? '' : !d.gdrive.connected ? `<div class="card"><h2>Your data is not backed up to Google Drive</h2><a class="btn" href="#backup">Set up backup</a></div>` : d.gdrive.last_error ? `<div class="card" style="border-color:var(--red)"><h2 class="red">Google Drive backup failed</h2><div class="hint">${esc(d.gdrive.last_error)}</div><a class="btn small" href="#backup" style="margin-top:8px">Open backup</a></div>` : ''}
     <div class="stats">
       <div class="stat hero"><div class="k">Total to collect (all tenants)</div><div class="v">${rs(d.outstanding)}</div></div>
@@ -346,7 +346,7 @@ function staffHome(d) {
     ${can('gate') ? '<div class="actions" style="margin:0 0 12px"><a class="btn primary" href="#gate" style="flex:1">🛡️ Open gate</a><a class="btn" href="#helpers">🧹 Daily help</a></div>' : ''}
     <div class="card"><h2>Namaste ${esc(STATE.user.name.split(' ')[0])}</h2><div class="muted" style="font-size:14px">You can: ${PERM_INFO.filter(([p]) => can(p)).map(([, l]) => esc(l.split(' — ')[0])).join(', ') || 'nothing yet — ask the owner'}</div></div>
     ${can('rent') ? `
-    ${d.readings_pending ? `<div class="card"><h2>${d.readings_pending} meter reading${d.readings_pending > 1 ? 's' : ''} to enter</h2><a class="btn primary" href="#bills">Enter readings</a></div>` : ''}
+    ${d.readings_pending ? `<div class="card"><h2>${d.readings_pending} meter reading${d.readings_pending > 1 ? 's' : ''} to enter</h2><button class="btn primary" onclick="readingsModal()">Enter readings</button></div>` : ''}
     <div class="stats"><div class="stat hero"><div class="k">Total to collect</div><div class="v">${rs(d.outstanding)}</div></div></div>
     ${d.pending_payments.length ? `<div class="card"><h2>UPI payments to check</h2><a class="btn" href="#payments">${d.pending_payments.length} waiting</a></div>` : ''}
     <div class="card"><h2>Overdue</h2>${d.overdue.length ? `<ul class="list">${d.overdue.map((t) => `<li class="tap" onclick="go('tenant/${t.id}')"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div><div class="amt red">${rs(t.overdue)}</div></li>`).join('')}</ul>` : '<div class="muted">Nobody is overdue</div>'}</div>` : ''}
@@ -550,6 +550,29 @@ async function billModal(id) {
 }
 
 // ---------- bills ----------
+/** Meter readings: take them at the start of the month for last month's electricity. A reading goes on the
+ *  bill that charges it, or is kept and added when that bill is made. */
+async function readingsModal() {
+  const r = await api('/api/readings');
+  if (!r.tenants.length) return toast('No tenant is billed by meter. Turn on “Bill by sub-meter reading” in a tenant’s Edit.', true);
+  const s = openModal(`<h3>Meter readings · ${monthName(r.usage_period)}</h3>
+    <p class="hint" style="margin-top:-4px">Read each meter at the end of ${monthName(r.usage_period)} / start of ${monthName(nextMonthOf(r.usage_period))}. The units go on the <b>${monthName(r.bill_period)}</b> bill${r.rent_in_advance ? ' (rent paid in advance)' : ''}. If that bill isn't made yet, the reading is kept and added when it is.</p>
+    <form id="rf">${r.tenants.map((x) => `<div class="f"><label>${esc(x.name)} · ${esc(x.unit_label)} — previous <b>${x.prev}</b>${x.done ? (x.bill_id ? ` <span class="pill paid">on bill: ${x.units}u = ${rs(x.amount)}</span>` : ' <span class="pill partial">saved, goes on the bill when made</span>') : ''}</label>
+      <input type="number" step="any" inputmode="decimal" name="${x.tenant_id}" value="${x.value ?? ''}" placeholder="Reading now on the meter"></div>`).join('')}
+      <div class="actions"><button type="button" class="btn" data-x>Cancel</button><button class="btn primary" style="flex:1">Save readings</button></div></form>`);
+  $('[data-x]', s).onclick = closeModal;
+  $('#rf', s).onsubmit = async (e) => {
+    e.preventDefault();
+    const readings = {}; for (const el of e.target.elements) if (el.name && el.value !== '') readings[el.name] = el.value;
+    try {
+      const x = await api('/api/readings', { body: { readings } });
+      if (x.errors.length) toast(x.errors.join(' · '), true);
+      else { closeModal(); toast(`${x.saved} reading${x.saved === 1 ? '' : 's'} saved${x.kept ? ` · ${x.kept} will be added when the ${monthName(r.bill_period)} bills are made` : ''}`); }
+      route();
+    } catch (err) { fail(err); }
+  };
+}
+const nextMonthOf = (p) => { const [y, m] = p.split('-').map(Number); const d = new Date(y, m, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 let BILL_PERIOD = null;
 async function billsPage() {
   setTop('Bills', { actions: '<button id="rd">Meter readings</button>' });
@@ -561,23 +584,11 @@ async function billsPage() {
     <div class="card" style="padding:4px 14px"><ul class="list">${bills.map((b) => `<li class="tap" data-id="${b.id}" data-t="${b.tenant_id}"><div class="main"><div class="t">${esc(b.name)} ${pill(b.status)}</div>
       <div class="s">${esc(b.unit_label)} · Rent ${rs(b.rent)}${b.elec_rate ? (b.elec_curr == null ? ' · <span class="red">reading needed</span>' : ` · ${b.elec_units}u ${rs(b.elec_amount)}`) : ''}${b.late_fee ? ' · Late ' + rs(b.late_fee) : ''}</div></div>
       <div class="amt">${rs(b.total)}${b.balance > 0 && b.balance < b.total ? `<div class="s">due ${rs(b.balance)}</div>` : ''}</div></li>`).join('') || `<li class="empty">No bills for ${monthName(period)}. Tap “Make bills”.</li>`}</ul></div>
-    <p class="hint">${rent_in_advance ? 'Each month’s bill is made automatically a few days before it falls due, in the month before.' : 'Bills are made automatically on the 1st.'} Change this in Settings. Tap a bill to add a meter reading, extra charges or a late fee.</p>`);
+    <p class="hint">${rent_in_advance ? 'Each month’s bill is made automatically a few days before it falls due, in the month before.' : 'Bills are made automatically on the 1st.'} Change this in Settings. Electricity on each bill is for the last full month (meter readings: top-right button). Tap a bill to change its reading, add extra charges or a late fee.</p>`);
   $('#pm').onchange = (e) => { BILL_PERIOD = e.target.value || thisMonth(); route(); };
   $('#gen').onclick = async () => { const r = await api('/api/bills/generate', { body: { period: BILL_PERIOD } }).catch(fail); if (r) { toast(r.created ? `${r.created} new bills made` : 'All bills already made'); route(); } };
   $$('li[data-id]').forEach((li) => (li.onclick = () => billModal(Number(li.dataset.id))));
-  $('#rd').onclick = () => {
-    const m = bills.filter((b) => b.elec_rate > 0);
-    if (!m.length) return toast('No metered bills this month');
-    const s = openModal(`<h3>Meter readings · ${monthName(usage_period)} usage</h3><p class="hint">Charged on the ${monthName(period)} bills</p><form id="rf">${m.map((b) => `<div class="f"><label>${esc(b.name)} · ${esc(b.unit_label)} — previous ${b.elec_prev ?? 0}</label>
-      <input type="number" step="any" inputmode="decimal" name="${b.id}" value="${b.elec_curr ?? ''}" placeholder="Current reading"></div>`).join('')}
-      <div class="actions"><button type="button" class="btn" data-x>Cancel</button><button class="btn primary" style="flex:1">Save all</button></div></form>`);
-    $('[data-x]', s).onclick = closeModal;
-    $('#rf').onsubmit = async (e) => {
-      e.preventDefault(); let n = 0;
-      for (const el of e.target.elements) if (el.name && el.value !== '') { try { await api(`/api/bills/${el.name}/reading`, { body: { curr: el.value } }); n++; } catch (err) { return fail(err); } }
-      closeModal(); toast(`${n} readings saved`); route();
-    };
-  };
+  $('#rd').onclick = () => readingsModal();
 }
 
 // ---------- payments ----------
