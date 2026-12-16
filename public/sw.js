@@ -4,10 +4,10 @@
  *   the tunnel/proxy) the last saved answer is returned with an "x-kiraya-offline" header holding its time.
  * - Photos (/uploads/…): saved when seen, shown from the saved copy when offline.
  * Changes (POST/PUT/DELETE) always go to the server; the page tells the person they're offline. */
-const SHELL = 'kiraya-shell-v4';
+const SHELL = 'kiraya-shell-v5';
 const DATA = 'kiraya-data-v1';
 const FILES = 'kiraya-files-v1';
-const SHELL_FILES = ['/', '/app.js', '/styles.css', '/icon.svg', '/manifest.json', '/icon-192.png'];
+const SHELL_FILES = ['/', '/app.js', '/i18n.js', '/styles.css', '/icon.svg', '/manifest.json', '/icon-192.png'];
 // Never kept: files, exports, backups, PDFs and live-only answers
 const NO_STORE = [/^\/api\/(backup|export\/)/, /\/pdf$/, /\.pdf$/, /^\/api\/upi-qr/, /^\/api\/gdrive/, /^\/api\/push/];
 

@@ -52,6 +52,28 @@ A self-hosted app to track and collect rent from tenants. The server runs in Doc
 - **Security deposit**: shows the deposit agreed, received, **still to collect**, refunded and held, and works out the amount still to collect automatically. Use **Receive deposit** for part-payments, each with a receipt; tenants can also pay the remaining deposit by UPI. Deposits still to collect appear on the home screen, on rent bills and in reminders. Deposit money is kept separate from rent
 - Move-out with deposit refund and deductions, ledger per tenant, CSV exports, full backup download
 - Alerts on the home screen for overdue tenants, readings still to enter, agreements ending within a month, and vacant units
+- **Rent agreement maker** (tenant → Agreement tab): fills in everything from the tenant's profile, unit and rent details. Choose the state law: **Rajasthan Rent Control Act 2001** (as amended in 2017), a state with the **Model Tenancy Act 2021**, or general (Transfer of Property Act 1882). It produces about 22 numbered clauses covering:
+  - term, rent, advance payment and receipts
+  - security deposit with refund time, and yearly increase
+  - electricity, water and maintenance
+  - late fee, repairs by each side, and essential services not to be cut off
+  - use of the premises, no subletting, guests, pets and parking
+  - the owner's right to inspect, lock-in and notice, and what happens if the tenant stays over
+  - grounds for ending the agreement, handing back with the furniture list
+  - stamp duty and registration, police verification, filing with the Rent Authority
+  - disputes, the place of jurisdiction, and the whole agreement
+  - **Legal checks** warn about terms a court may not uphold, for example:
+    - a term over 11 months (must be registered)
+    - a deposit above what the law allows
+    - a yearly increase above 5% under the Rajasthan Act
+    - a missing UPI or bank account, or missing witnesses
+  - Every clause can be edited before saving. The PDF has stamp-paper space, parties with S/o / W/o, the recitals, Schedule I (premises) and Schedule II (furniture and fittings), and signature and witness blocks. Every page shows "Page x of y" and a space for initials. The tenant can download it from their app
+- **Move-in / move-out inspection**: room-by-room checklist plus the unit's furniture, each item with its condition (new, good, fair, poor, damaged or missing), notes and photos. The move-out report shows each item beside its move-in condition and photos. Deductions are added up and suggested when you move the tenant out. The tenant accepts the report in their app. PDF report
+- **Furniture & fittings** per unit (🪑 on each unit in Buildings & units): quick-add common items, value, condition, photo. It goes into the agreement and the inspections
+- **Vendor directory** (More → Vendors): plumber, electrician, painter and others, with rating, rates, jobs done and money paid. Give a repair request to a vendor: they get the details on WhatsApp and the tenant is told who is coming
+- **Maintenance calendar** (More → Maintenance calendar): one-tap common jobs such as tank cleaning, lift/DG servicing, fire extinguishers, pest control, property tax and insurance. Each job repeats weekly, monthly, quarterly, half-yearly, yearly or every N days. Kiraya reminds you before a job is due, shows it on the home screen, and **Done** logs the cost (added to expenses) and sets the next date
+- **Hindi / हिंदी**: switch on the login screen or in More / Account. The setting is kept per phone. PDFs stay in English
+- **App lock** (Android app, More / Account): fingerprint, face or the phone's own PIN when the app opens, and again after 30 seconds in the background
 
 **For tenants** (they log in with their mobile number and a 4-digit PIN from you)
 - See the amount due and the bill breakup

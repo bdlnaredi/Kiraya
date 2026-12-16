@@ -17,6 +17,9 @@ const COMM = require('./community');
 const HELP = require('./helpers');
 const AMEN = require('./amenities');
 const LIST = require('./listings');
+const AGR = require('./agreements');
+const INS = require('./inspections');
+const OPS = require('./ops');
 const { notify } = PUSH;
 
 const app = express();
@@ -213,6 +216,7 @@ app.get('/api/dashboard', staffOrOwner, (req, res) => {
         inside: db.prepare("SELECT COUNT(*) c FROM visitors WHERE status = 'inside'").get().c,
         waiting: db.prepare("SELECT COUNT(*) c FROM visitors WHERE status = 'waiting'").get().c };
     }
+    d.maint_due = ops.canMaint(req.user) ? ops.dueList() : [];
     d.sos = scoped(req.user) ? 0 : db.prepare("SELECT COUNT(*) c FROM sos WHERE status <> 'resolved'").get().c;
     d.bookings_pending = (isOwner || (P.includes('tenants') && !scoped(req.user))) ? db.prepare("SELECT COUNT(*) c FROM bookings WHERE status = 'pending'").get().c : 0;
     d.push_configured = isOwner ? !!PUSH.account() : undefined;
@@ -306,6 +310,7 @@ app.get('/api/tenants/:id', can('rent', 'tenants'), wrap((req, res) => {
   const L = B.tenantLedger(t.id);
   res.json({
     ...t, unit_label: unitLabel(t.unit_id), ledger: L, dep: B.depositInfo(t),
+    moveout_deductions: db.prepare("SELECT COALESCE(SUM(x.deduction),0) s FROM inspection_items x WHERE x.inspection_id = (SELECT id FROM inspections WHERE tenant_id = ? AND kind = 'move_out' ORDER BY id DESC LIMIT 1)").get(t.id).s,
     all_payments: db.prepare('SELECT * FROM payments WHERE tenant_id = ? ORDER BY date DESC, id DESC').all(t.id),
     tickets: db.prepare('SELECT * FROM tickets WHERE tenant_id = ? ORDER BY created_at DESC').all(t.id),
     has_login: !!db.prepare('SELECT 1 FROM users WHERE tenant_id = ?').get(t.id),
@@ -486,8 +491,10 @@ app.post('/api/expenses', can('expenses', 'repairs'), wrap((req, res) => {
     if (!b.unit_id && req.user.units.length === 1) b.unit_id = req.user.units[0];
     if (!unitOk(req.user, b.unit_id)) throw new Error('Choose which of your units this expense is for');
   }
-  res.json({ id: db.prepare('INSERT INTO expenses (property_id, unit_id, ticket_id, category, amount, date, note, created_by) VALUES (?,?,?,?,?,?,?,?)')
-    .run(b.property_id || null, b.unit_id || null, b.ticket_id || null, str(b.category) || 'Other', num(b.amount), date(b.date) || B.today(), str(b.note), who(req)).lastInsertRowid });
+  let vendorId = b.vendor_id || null;
+  if (!vendorId && b.ticket_id) vendorId = db.prepare('SELECT vendor_id FROM tickets WHERE id = ?').get(b.ticket_id)?.vendor_id || null;
+  res.json({ id: db.prepare('INSERT INTO expenses (property_id, unit_id, ticket_id, category, amount, date, note, created_by, vendor_id) VALUES (?,?,?,?,?,?,?,?,?)')
+    .run(b.property_id || null, b.unit_id || null, b.ticket_id || null, str(b.category) || 'Other', num(b.amount), date(b.date) || B.today(), str(b.note), who(req), vendorId).lastInsertRowid });
 }));
 app.delete('/api/expenses/:id', owner, wrap((req, res) => { db.prepare('DELETE FROM expenses WHERE id = ?').run(req.params.id); res.json({ ok: true }); }));
 
@@ -498,6 +505,7 @@ function ticketDetail(id) {
   k.unit_label = unitLabel(k.unit_id);
   k.comments = db.prepare('SELECT * FROM ticket_comments WHERE ticket_id = ? ORDER BY id').all(id);
   k.expenses = db.prepare('SELECT * FROM expenses WHERE ticket_id = ?').all(id);
+  k.vendor = k.vendor_id ? db.prepare('SELECT id, name, phone, trade FROM vendors WHERE id = ?').get(k.vendor_id) : null;
   return k;
 }
 app.get('/api/tickets', can('repairs'), (req, res) => {
@@ -550,7 +558,7 @@ app.post('/api/tickets/:id/comments', anyUser, wrap((req, res) => {
 }));
 app.get('/uploads/:file', anyUser, (req, res) => {
   const f = path.basename(req.params.file);
-  const prof = PR.canOpenFile(req.user, f) ?? canOpenVisitorPhoto(req.user, f) ?? canOpenUnitPhoto(req.user, f); // profile, ID and visitor photos have their own rules
+  const prof = PR.canOpenFile(req.user, f) ?? canOpenVisitorPhoto(req.user, f) ?? canOpenUnitPhoto(req.user, f) ?? canOpenInspectionPhoto(req.user, f); // profile, ID and visitor photos have their own rules
   if (prof === false) return res.status(404).end();
   if (prof === true) return res.set('Cache-Control', 'private, max-age=86400').sendFile(path.join(UPLOADS, f), (e) => e && res.status(404).end());
   if (req.user.role === 'staff' && !req.user.perms.includes('repairs')) return res.status(404).end();
@@ -582,6 +590,9 @@ COMM.register(app, { owner, anyUser, wrap, saveImage, unitLabel });
 HELP.register(app, { owner, anyUser, wrap, saveImage, unitLabel });
 AMEN.register(app, { owner, anyUser, can, wrap, unitLabel, tenantOk });
 const canOpenUnitPhoto = LIST.register(app, { anyUser, wrap, saveImage });
+AGR.register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk });
+const canOpenInspectionPhoto = INS.register(app, { anyUser, wrap, saveImage, unitLabel, tenantOk });
+const ops = OPS.register(app, { anyUser, wrap, saveImage, unitLabel });
 
 // ---------- profiles & verification ----------
 const profileType = (req) => { if (!['tenant', 'staff'].includes(req.params.type)) throw new Error('Unknown profile'); return req.params.type; };
@@ -741,7 +752,7 @@ app.get('/api/my', auth('tenant'), (req, res) => {
     deposit: B.depositInfo(t),
     profile: { complete: PR.getProfile(req.user, 'tenant', t.id).complete, verify_status: t.verify_status, photo: t.photo },
     deposit_upi_link: upiLink(s, B.depositInfo(t).to_collect, `Deposit ${t.name}`),
-    tenant: { name: t.name, phone: t.phone, unit_label: unitLabel(t.unit_id), rent: t.rent, deposit: t.deposit, deposit_paid: t.deposit_paid, agreement_start: t.agreement_start, agreement_end: t.agreement_end, due_day: t.due_day, move_in: t.move_in },
+    tenant: { id: t.id, unit_id: t.unit_id, name: t.name, phone: t.phone, unit_label: unitLabel(t.unit_id), rent: t.rent, deposit: t.deposit, deposit_paid: t.deposit_paid, agreement_start: t.agreement_start, agreement_end: t.agreement_end, due_day: t.due_day, move_in: t.move_in },
     business: { rent_in_advance: B.isAdvance(s), default_due_day: Number(s.default_due_day) || 25, name: s.business_name, owner_name: s.owner_name, owner_phone: s.owner_phone, upi_id: s.upi_id, upi_name: s.upi_name },
     ledger: { balance: L.balance, bills: L.bills.slice().reverse(), charges: L.charges, entries: L.entries },
     payments: db.prepare('SELECT * FROM payments WHERE tenant_id = ? ORDER BY date DESC, id DESC').all(t.id),
@@ -857,6 +868,7 @@ function dailyJobs() {
       if (n1 + n2) console.log(`[kiraya] made ${n1 + n2} bills`);
     }
     const f = B.applyLateFees(); if (f) console.log(`[kiraya] late fee applied on ${f} bills`);
+    ops.remind();
   } catch (e) { console.error('[kiraya] daily job failed', e); }
 }
 cron.schedule('5 6 * * *', dailyJobs);

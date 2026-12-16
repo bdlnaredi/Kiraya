@@ -9,7 +9,12 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
@@ -54,6 +59,15 @@ public class MainActivity extends Activity {
     private boolean offline = false;
     private boolean clearHistoryOnLoad = false;
 
+    // App lock (fingerprint / face / phone PIN)
+    private static final long LOCK_AFTER_MS = 30_000;   // locks again when the app was away longer than this
+    private View lockView;
+    private boolean locked = false;
+    private boolean asking = false;
+    private boolean autoAsk = false;                    // show the prompt once by itself after locking
+    private boolean leftForOtherApp = false;            // camera, file picker, share: don't lock on return
+    private long stoppedAt = 0;
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
@@ -72,7 +86,12 @@ public class MainActivity extends Activity {
         WebView.setWebContentsDebuggingEnabled(false);
         web = new WebView(this);
         web.setBackgroundColor(Color.parseColor("#f4f2ee"));
-        setContentView(web);
+        FrameLayout root = new FrameLayout(this);
+        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        lockView = buildLockView();
+        root.addView(lockView, new FrameLayout.LayoutParams(-1, -1));
+        setContentView(root);
+        if (AppLock.enabled(this)) lock(); else lockView.setVisibility(View.GONE);
 
         WebSettings s = web.getSettings();
         s.setJavaScriptEnabled(true);
@@ -235,8 +254,107 @@ public class MainActivity extends Activity {
         }
     }
 
+    private View buildLockView() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER);
+        l.setBackgroundColor(Color.parseColor("#0f5f4b"));
+        l.setClickable(true);                       // nothing behind it can be touched
+        TextView icon = new TextView(this);
+        icon.setText("\uD83D\uDD12");
+        icon.setTextSize(54);
+        icon.setGravity(Gravity.CENTER);
+        TextView t = new TextView(this);
+        t.setText("Kiraya is locked");
+        t.setTextColor(Color.WHITE);
+        t.setTextSize(20);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(0, 24, 0, 40);
+        Button b = new Button(this);
+        b.setText("Unlock");
+        b.setOnClickListener(v -> askUnlock());
+        l.addView(icon);
+        l.addView(t);
+        l.addView(b);
+        return l;
+    }
+
+    private void lock() {
+        locked = true;
+        autoAsk = true;
+        lockView.setVisibility(View.VISIBLE);
+        web.setVisibility(View.INVISIBLE);
+    }
+
+    private void askUnlock() {
+        if (asking || !locked) return;
+        autoAsk = false;
+        asking = true;
+        AppLock.ask(this, "Unlock Kiraya", (ok, err) -> {
+            asking = false;
+            if (ok) {
+                locked = false;
+                lockView.setVisibility(View.GONE);
+                web.setVisibility(View.VISIBLE);
+            }
+        });
+    }
+
+    @Override
+    public void startActivityForResult(Intent intent, int requestCode, Bundle options) {
+        if (requestCode != AppLock.REQ) leftForOtherApp = true;
+        super.startActivityForResult(intent, requestCode, options);
+    }
+
+    @Override
+    public void startActivity(Intent intent, Bundle options) {
+        leftForOtherApp = true;
+        super.startActivity(intent, options);
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        stoppedAt = SystemClock.elapsedRealtime();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        if (web == null || lockView == null) return;
+        long limit = leftForOtherApp ? 5 * 60_000 : LOCK_AFTER_MS;   // camera / WhatsApp trips get longer
+        boolean away = stoppedAt > 0 && SystemClock.elapsedRealtime() - stoppedAt > limit;
+        if (AppLock.enabled(this) && !locked && !asking && away) lock();
+        leftForOtherApp = false;
+    }
+
     /** Called from the web pages (offline page: retry; Kiraya pages: push token). */
     private class Bridge {
+        @JavascriptInterface
+        public boolean lockAvailable() {
+            return AppLock.available(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public boolean lockEnabled() {
+            return AppLock.enabled(MainActivity.this);
+        }
+
+        /** Turning the lock on or off needs the fingerprint first, so nobody else can change it. */
+        @JavascriptInterface
+        public void setLock(boolean on) {
+            runOnUiThread(() -> {
+                asking = true;
+                AppLock.ask(MainActivity.this, on ? "Turn on app lock" : "Turn off app lock", (ok, err) -> {
+                    asking = false;
+                    if (ok) AppLock.setEnabled(MainActivity.this, on);
+                    boolean now = AppLock.enabled(MainActivity.this);
+                    String msg = ok ? (on ? "App lock is on" : "App lock is off") : "!" + (err == null ? "Not changed" : err);
+                    web.evaluateJavascript("window.kirayaLockResult && window.kirayaLockResult(" + now + "," + org.json.JSONObject.quote(msg) + ")", null);
+                });
+            });
+        }
+
         @JavascriptInterface
         public String appVersion() {
             return BuildConfig.VERSION_NAME;
@@ -386,6 +504,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
+        if (request == AppLock.REQ) { AppLock.onResult(result); return; }
         if (request == PICK_PHOTO && fileCallback != null) {
             Uri[] r = null;
             if (result == RESULT_OK) {
@@ -426,6 +545,7 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         if (web != null) web.onResume();
+        if (locked && !asking && autoAsk) askUnlock();
     }
 
     private void toast(String m) {

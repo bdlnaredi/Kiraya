@@ -328,6 +328,36 @@ db.exec(`CREATE TABLE IF NOT EXISTS unit_photos (
 for (const [c, d] of Object.entries({ kind: "TEXT DEFAULT ''", size_sqft: 'REAL DEFAULT 0', floor: "TEXT DEFAULT ''", furnishing: "TEXT DEFAULT ''",
   available_from: 'TEXT', listing_desc: "TEXT DEFAULT ''", features: "TEXT DEFAULT ''", preferred: "TEXT DEFAULT ''", show_listing: 'INTEGER DEFAULT 1' })) addColumn('units', c, d);
 
+// ---------- furniture & fittings, inspections, agreements, vendors, maintenance calendar ----------
+db.exec(`
+CREATE TABLE IF NOT EXISTS unit_items (
+  id INTEGER PRIMARY KEY, unit_id INTEGER NOT NULL REFERENCES units(id) ON DELETE CASCADE, room TEXT DEFAULT 'General', name TEXT NOT NULL,
+  qty INTEGER DEFAULT 1, condition TEXT DEFAULT 'good', value REAL DEFAULT 0, photo TEXT, notes TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS inspections (
+  id INTEGER PRIMARY KEY, tenant_id INTEGER REFERENCES tenants(id) ON DELETE CASCADE, unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('move_in','move_out')), date TEXT NOT NULL, status TEXT DEFAULT 'draft', meter_reading REAL, keys TEXT DEFAULT '',
+  notes TEXT DEFAULT '', done_by TEXT DEFAULT '', signed_at TEXT, sign_name TEXT DEFAULT '', tenant_comment TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS inspection_items (
+  id INTEGER PRIMARY KEY, inspection_id INTEGER NOT NULL REFERENCES inspections(id) ON DELETE CASCADE, item_id INTEGER, room TEXT DEFAULT 'General',
+  name TEXT NOT NULL, qty INTEGER DEFAULT 1, condition TEXT DEFAULT 'good', note TEXT DEFAULT '', photos TEXT DEFAULT '[]', deduction REAL DEFAULT 0, sort INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS agreements (
+  id INTEGER PRIMARY KEY, tenant_id INTEGER NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, data TEXT NOT NULL, start TEXT, end TEXT,
+  created_by TEXT DEFAULT '', created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS vendors (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT DEFAULT '', trade TEXT DEFAULT 'Other', area TEXT DEFAULT '', rate_note TEXT DEFAULT '',
+  rating INTEGER DEFAULT 0, notes TEXT DEFAULT '', active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS maint_tasks (
+  id INTEGER PRIMARY KEY, title TEXT NOT NULL, category TEXT DEFAULT 'Other', property_id INTEGER REFERENCES properties(id) ON DELETE SET NULL,
+  unit_id INTEGER REFERENCES units(id) ON DELETE SET NULL, vendor_id INTEGER REFERENCES vendors(id) ON DELETE SET NULL,
+  frequency TEXT DEFAULT 'yearly', every_days INTEGER DEFAULT 0, next_due TEXT NOT NULL, remind_days INTEGER DEFAULT 7, est_cost REAL DEFAULT 0,
+  notes TEXT DEFAULT '', active INTEGER DEFAULT 1, last_reminded TEXT, created_at TEXT DEFAULT (datetime('now','localtime')));
+CREATE TABLE IF NOT EXISTS maint_logs (
+  id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES maint_tasks(id) ON DELETE CASCADE, done_on TEXT NOT NULL, cost REAL DEFAULT 0,
+  note TEXT DEFAULT '', photo TEXT, done_by TEXT DEFAULT '', vendor_id INTEGER, expense_id INTEGER, created_at TEXT DEFAULT (datetime('now','localtime')));
+`);
+addColumn('tickets', 'vendor_id', 'INTEGER REFERENCES vendors(id) ON DELETE SET NULL');
+addColumn('expenses', 'vendor_id', 'INTEGER REFERENCES vendors(id) ON DELETE SET NULL');
+
 // ---------- unit owners (flats/shops in the building owned by other people) ----------
 db.exec(`CREATE TABLE IF NOT EXISTS landlords (
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, phone TEXT DEFAULT '', email TEXT DEFAULT '', upi_id TEXT DEFAULT '', upi_name TEXT DEFAULT '',
@@ -374,6 +404,9 @@ const DEFAULT_SETTINGS = {
   auto_generate: '1',
   app_link: 'https://github.com/bdlnaredi/kiraya/releases/latest/download/Kiraya.apk',
   receipt_footer: 'Thank you!',
+  agreement_clauses: '', // blank = Kiraya's standard clauses
+  agreement_city: '',
+  agreement_law: 'rajasthan', // rajasthan | mta | general
   push_service_account: '', // Firebase service account JSON (never sent to the browser)
   visitor_approval: 'guests', // all | guests | none — whose entry the tenant must approve
   tenant_features: '', // building features tenants can see, e.g. 'visitors,notices'. Empty = owner & staff only
