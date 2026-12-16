@@ -1,4 +1,5 @@
 const PDFDocument = require('pdfkit');
+const { unicode } = require('./pdffont');
 const QRCode = require('qrcode');
 const { getSettings } = require('./db');
 
@@ -36,7 +37,7 @@ async function billPdf(bill, tenant, unitLabel, balance, depositDue, payee) {
   const s = payee || getSettings();
   const { usagePeriod } = require('./billing');
   const mn = (p) => { const [y, m] = p.split('-'); return new Date(y, m - 1, 1).toLocaleString('en-IN', { month: 'short', year: 'numeric' }); };
-  const d =new PDFDocument({ size: 'A4', margin: 50 });
+  const d =unicode(new PDFDocument({ size: 'A4', margin: 50 }));
   header(d, s, `Rent Bill - ${mn(bill.period)}`);
   d.fontSize(11).font('Helvetica');
   row(d, 'Tenant', tenant.name); row(d, 'Phone', tenant.phone); row(d, 'Unit', unitLabel || '-');
@@ -67,7 +68,7 @@ async function billPdf(bill, tenant, unitLabel, balance, depositDue, payee) {
 
 async function receiptPdf(p, tenant, unitLabel, balance, isDeposit, payee) {
   const s = payee || getSettings();
-  const d = new PDFDocument({ size: 'A4', margin: 50 });
+  const d = unicode(new PDFDocument({ size: 'A4', margin: 50 }));
   header(d, s, `${isDeposit ? 'Security Deposit' : 'Payment'} Receipt #${p.id}`);
   row(d, 'Received from', tenant.name); row(d, 'Phone', tenant.phone); row(d, 'Unit', unitLabel || '-');
   row(d, 'Date', p.date); row(d, 'Mode', p.method.toUpperCase() + (p.ref ? `  (Ref: ${p.ref})` : ''));

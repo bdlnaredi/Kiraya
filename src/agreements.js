@@ -16,8 +16,7 @@ const crypto = require('crypto');
 const { DATA_DIR } = require('./db');
 const { db, getSettings } = require('./db');
 const HI = require('./agreement-hi');
-const FONT_HI = path.join(__dirname, '..', 'fonts', 'NotoSerifDevanagari-Regular.ttf');
-const FONT_HI_B = path.join(__dirname, '..', 'fonts', 'NotoSerifDevanagari-Bold.ttf');
+const { unicode } = require('./pdffont'); // Hindi names, ₹ etc. print correctly in English agreements too
 
 const str = (v) => (v == null ? '' : String(v).trim());
 const num = (v, d = 0) => (v === '' || v == null || isNaN(Number(v)) ? d : Number(v));
@@ -57,7 +56,7 @@ function buildClauses(d) {
   const C = [];
   const add = (title, text) => { if (text) C.push({ title, text }); };
   add('Term', `This tenancy is for a period of ${d.months} (${words(d.months)}) months commencing on ${fmtDate(d.start)} and ending on ${fmtDate(d.end)}. It may be renewed for a further period only by a fresh written agreement signed by both parties, on terms then mutually agreed.${raj ? ' If the tenant continues in possession after expiry without renewal, the tenancy shall be deemed to be from month to month on the same terms for a period not exceeding six months, as provided in Section 22-C of the Rajasthan Rent Control Act, 2001, after which it shall stand expired unless renewed in writing.' : ' Holding over after expiry without a written renewal shall not create a fresh tenancy for any fixed period.'}`);
-  add('Rent', `The Tenant shall pay a monthly rent of ${rupees(d.rent)} ${d.advance ? `in advance, on or before the ${ord(d.due_day)} day of the month preceding the month for which it is due` : `on or before the ${ord(d.due_day)} day of each month`}. Rent shall be paid ${d.pay_modes || 'by UPI, bank transfer, cheque or cash'}${d.bank ? ` to the Owner's account: ${d.bank}` : ''}${d.upi ? `${d.bank ? ' / ' : ' to '}UPI ID ${d.upi}` : ''}. The Owner shall issue a signed or electronic receipt for every payment.${raj ? ' (Section 5, Rajasthan Rent Control Act, 2001.)' : ''}`);
+  add('Rent', `The Tenant shall pay a monthly rent of ${rupees(d.rent)} ${d.advance ? `in advance, on or before the ${ord(d.due_day)} day of the month preceding the month for which it is due` : `on or before the ${ord(d.due_day)} day of each month`}. Rent shall be paid by ${d.pay_modes || 'by UPI, bank transfer, cheque or cash'}${d.bank ? ` to the Owner's account: ${d.bank}` : ''}${d.upi ? `${d.bank ? ' / ' : ' to '}UPI ID ${d.upi}` : ''}. The Owner shall issue a signed or electronic receipt for every payment.${raj ? ' (Section 5, Rajasthan Rent Control Act, 2001.)' : ''}`);
   if (d.hike_pct > 0) add('Revision of rent', `The rent shall be increased by ${d.hike_pct}% after every ${d.hike_months} months of the tenancy, on the rent then payable${mta ? ', with at least three months\' written notice as required in states following the Model Tenancy Act, 2021' : ''}. No other increase shall be made during the term except by mutual written agreement.${raj ? ' The parties note that under Section 7 of the Rajasthan Rent Control Act, 2001, where the Act applies, an increase above five per cent per year is void to that extent.' : ''}`);
   add('Security deposit', d.deposit > 0 ? `The Tenant has paid / shall pay an interest-free refundable security deposit of ${rupees(d.deposit)}. The deposit shall be refunded ${raj ? 'within one month' : `within ${d.refund_days} days`} of the Tenant vacating and handing over peaceful possession, after deducting only (a) unpaid rent, (b) unpaid electricity, water, maintenance and other charges, and (c) the cost of repairing damage beyond normal wear and tear, as recorded in the joint move-out inspection. The deposit shall not be adjusted against the last months' rent without the Owner's written consent.${raj ? ' (Section 22-F, Rajasthan Rent Control Act, 2001.)' : ''}` : 'No security deposit is payable under this agreement.');
   const util = [];
@@ -69,7 +68,7 @@ function buildClauses(d) {
   add('Electricity, water and other charges', `In addition to the rent, the Tenant shall pay ${util.length ? util.join('; ') : 'the charges for all utilities consumed in the premises'}, from the date of possession till the date of vacating. Final meter readings shall be recorded at move-in and move-out. Property tax / house tax on the premises shall be paid by the Owner.`);
   if (d.late_fee) add('Late payment', `If rent or charges are not paid by the due date, a late fee of ${d.late_fee} shall be payable. Non-payment of rent for two consecutive months shall be a breach entitling the Owner to terminate this agreement by notice and recover the premises in accordance with law.`);
   add('Use of premises', res
-    ? `The premises shall be used only for residential purposes by the Tenant${d.members > 1 ? ` and family members (not more than ${d.members} persons)` : ''}${d.family ? ` namely ${d.family}` : ''}. No other person shall be permitted to stay for more than ${d.guest_days || 15} days without the Owner's written consent. The premises shall not be used for any commercial, illegal or immoral purpose${raj ? ', and use of residential premises for commercial purposes is a ground for eviction under Section 9(g) of the Rajasthan Rent Control Act, 2001' : ''}.`
+    ? `The premises shall be used only for residential purposes by the Tenant${d.members > 1 ? ` and family members (not more than ${d.members} persons)` : d.family ? ' and family members' : ''}${d.family ? `, namely ${d.family}` : ''}. No other person shall be permitted to stay for more than ${d.guest_days || 15} days without the Owner's written consent. The premises shall not be used for any commercial, illegal or immoral purpose${raj ? ', and use of residential premises for commercial purposes is a ground for eviction under Section 9(g) of the Rajasthan Rent Control Act, 2001' : ''}.`
     : `The premises shall be used only for the business of ${d.business || '________'} by the Tenant, who shall obtain at their own cost all trade licences, GST registration and permissions required for that business and comply with all laws, fire-safety and municipal rules. The premises shall not be used for any illegal or hazardous activity or for residence.`);
   gstEn(d).forEach((c) => add(c.title, c.text));
   add('No subletting', 'The Tenant shall not sublet, assign, transfer or part with possession of the premises or any part of it, or take in any paying guest or partner, without the prior written consent of the Owner.');
@@ -388,10 +387,9 @@ function imagesToPdf(bufs) {
 function agreementPdf(d, isDraft = false) {
   const hi = d.lang === 'hi';
   const T = hi ? HI.PDF_HI : EN;
-  const doc = new PDFDocument({ size: 'A4', margins: { top: 60, bottom: 60, left: 60, right: 60 }, bufferPages: true });
-  if (hi) { doc.registerFont('R', FONT_HI); doc.registerFont('B', FONT_HI_B); } else { doc.registerFont('R', 'Times-Roman'); doc.registerFont('B', 'Times-Bold'); }
-  const fs = hi ? 10.5 : 11.5; // Devanagari runs larger
-  const lg = hi ? 3.5 : 2.5;
+  const doc = unicode(new PDFDocument({ size: 'A4', margins: { top: 60, bottom: 60, left: 60, right: 60 }, bufferPages: true }));
+  const fs = 10.5;
+  const lg = hi ? 3.5 : 2.2;
   const chunks = []; doc.on('data', (c) => chunks.push(c));
   const done = new Promise((r) => doc.on('end', () => r(Buffer.concat(chunks))));
   const W = 475;
@@ -424,8 +422,8 @@ function agreementPdf(d, isDraft = false) {
     para(T.sch2, { bold: true }); doc.moveDown(0.2);
     const x = doc.x; let y = doc.y;
     const cols = [[x, 30], [x + 30, 120], [x + 150, 200], [x + 350, 45], [x + 395, 80]].map((c, i) => [...c, T.cols[i]]);
-    const rowH = hi ? 20 : 17;
-    const row = (vals, bold) => { cols.forEach(([cx, w], i) => doc.font(bold ? 'B' : 'R').fontSize(hi ? 9.5 : 10.5).text(String(vals[i]), cx + 3, y + 4, { width: w - 6, lineBreak: false, ellipsis: true })); doc.rect(x, y, 475, rowH).strokeColor('#999').stroke(); y += rowH; if (y > 760) { doc.addPage(); y = doc.y; } };
+    const rowH = 20;
+    const row = (vals, bold) => { cols.forEach(([cx, w], i) => doc.font(bold ? 'B' : 'R').fontSize(9.5).text(String(vals[i]), cx + 3, y + 4, { width: w - 6, lineBreak: false, ellipsis: true })); doc.rect(x, y, 475, rowH).strokeColor('#999').stroke(); y += rowH; if (y > 760) { doc.addPage(); y = doc.y; } };
     row(cols.map((c) => c[2]), true);
     d.items.forEach((it, i) => row([i + 1, it.room, it.name, it.qty, T.cond[it.condition] || it.condition]));
     doc.x = x; doc.y = y + 10;

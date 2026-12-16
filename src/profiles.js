@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const PDFDocument = require('pdfkit');
+const { unicode } = require('./pdffont');
 const { db, DATA_DIR, getSettings } = require('./db');
 
 const UPLOADS = path.join(DATA_DIR, 'uploads');
@@ -168,7 +169,7 @@ function pendingList() {
 async function profilePdf(user, type, id, unitLabel) {
   const p = getProfile(user, type, id);
   const s = getSettings();
-  const d = new PDFDocument({ size: 'A4', margin: 50 });
+  const d = unicode(new PDFDocument({ size: 'A4', margin: 50 }));
   const chunks = []; d.on('data', (c) => chunks.push(c));
   const done = new Promise((r) => d.on('end', () => r(Buffer.concat(chunks))));
   d.fontSize(18).font('Helvetica-Bold').text(s.business_name || 'Kiraya');

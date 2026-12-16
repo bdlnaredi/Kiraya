@@ -3,6 +3,7 @@
 const path = require('path');
 const fs = require('fs');
 const PDFDocument = require('pdfkit');
+const { unicode } = require('./pdffont');
 const { db, DATA_DIR, getSettings, tenantFeatureOn } = require('./db');
 
 const UPLOADS = path.join(DATA_DIR, 'uploads');
@@ -84,7 +85,7 @@ function register(app, { anyUser, wrap, saveImage }) {
   app.get('/api/units/:id/brochure.pdf', anyUser, wrap(async (req, res) => {
     const unit = getUnit(req.params.id); if (!unit || !canView(req.user, unit)) throw new Error('Unit not found');
     const L = out(unit, req.user); const s = getSettings();
-    const d = new PDFDocument({ size: 'A4', margin: 40 });
+    const d = unicode(new PDFDocument({ size: 'A4', margin: 40 }));
     const chunks = []; d.on('data', (c) => chunks.push(c)); const done = new Promise((r) => d.on('end', () => r(Buffer.concat(chunks))));
     d.rect(0, 0, 595, 90).fill('#0f5c4d');
     d.fillColor('#fff').font('Helvetica-Bold').fontSize(26).text('TO LET', 40, 22);
@@ -104,7 +105,8 @@ function register(app, { anyUser, wrap, saveImage }) {
     if (L.listing_desc) { d.moveDown(0.3); d.font('Helvetica').fontSize(11).text(L.listing_desc, 40, d.y, { width: 515 }); d.moveDown(0.5); }
     d.moveDown(0.6); d.rect(40, d.y, 515, 46).fill('#e7f1ee'); d.fillColor('#0f5c4d').font('Helvetica-Bold').fontSize(14)
       .text(`Contact: ${L.contact.name}${L.contact.phone ? '  ' + L.contact.phone : ''}`, 52, d.y + 15);
-    d.fillColor('#777').font('Helvetica').fontSize(9).text(s.business_name || '', 40, 805);
+    d.page.margins.bottom = 0; // footer sits in the margin; must not start a new page
+    d.fillColor('#777').font('Helvetica').fontSize(9).text(s.business_name || '', 40, 805, { lineBreak: false });
     d.end();
     const buf = await done;
     res.type('pdf').set('Content-Disposition', `inline; filename="To-let-${(L.pname + '-' + L.name).replace(/[^\w]+/g, '_')}.pdf"`).send(buf);

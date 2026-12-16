@@ -2,6 +2,7 @@
 const fs = require('fs');
 const path = require('path');
 const PDFDocument = require('pdfkit');
+const { unicode } = require('./pdffont');
 const { db, DATA_DIR, getSettings } = require('./db');
 
 const UPLOADS = path.join(DATA_DIR, 'uploads');
@@ -153,7 +154,7 @@ function register(app, { anyUser, wrap, saveImage, unitLabel, tenantOk }) {
     const i0 = db.prepare('SELECT * FROM inspections WHERE id = ?').get(req.params.id);
     if (!i0 || !canSeeTenant(req.user, i0.tenant_id) || (req.user.role === 'tenant' && i0.status === 'draft')) throw new Error('Inspection not found');
     const i = full(i0.id); const s = getSettings();
-    const d = new PDFDocument({ size: 'A4', margin: 40 });
+    const d = unicode(new PDFDocument({ size: 'A4', margin: 40 }));
     const chunks = []; d.on('data', (c) => chunks.push(c)); const done = new Promise((r) => d.on('end', () => r(Buffer.concat(chunks))));
     d.font('Helvetica-Bold').fontSize(17).text(`${i.kind === 'move_in' ? 'Move-in' : 'Move-out'} inspection report`);
     d.font('Helvetica').fontSize(10).fillColor('#555').text(`${s.business_name} · ${i.unit_label} · Tenant: ${i.tenant_name} · Date: ${i.date}${i.meter_reading != null ? ` · Meter: ${i.meter_reading}` : ''}${i.keys ? ` · Keys: ${i.keys}` : ''}`).fillColor('#000');
