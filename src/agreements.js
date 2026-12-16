@@ -202,19 +202,65 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
     const d = normalise(req.body.data || {}, draft(Number(req.params.id)));
     res.json({ data: d, clauses: buildClauses(d), checks: checks(d) });
   }));
+  const cleanClauses = (list, d) => (Array.isArray(list) && list.length ? list.map((c) => ({ title: str(c.title).slice(0, 120), text: str(c.text).slice(0, 6000) })).filter((c) => c.text) : buildClauses(d));
+  const getAgr = (req, need) => {
+    const a = db.prepare('SELECT * FROM agreements WHERE id = ?').get(req.params.id);
+    const ok = a && (need === 'make' ? canMake(req.user, a.tenant_id) : canRead(req.user, a.tenant_id));
+    if (!ok || (req.user.role === 'tenant' && a.status === 'draft')) throw new Error('Agreement not found');
+    return a;
+  };
+  const finalise = (a, d) => {
+    db.prepare("UPDATE agreements SET status = 'final', finalised_at = datetime('now','localtime') WHERE id = ?").run(a.id);
+    if (d.update_tenant) db.prepare('UPDATE tenants SET agreement_start = ?, agreement_end = ? WHERE id = ?').run(d.start, d.end, a.tenant_id);
+  };
+
+  /** Save a new agreement. It stays a draft (editable) until finalised. */
   app.post('/api/tenants/:id/agreements', anyUser, wrap((req, res) => {
     const tid = Number(req.params.id);
     if (!canMake(req.user, tid)) throw new Error('Tenant not found');
     const d = normalise(req.body.data || {}, draft(tid));
-    const clauses = Array.isArray(req.body.clauses) && req.body.clauses.length ? req.body.clauses.map((c) => ({ title: str(c.title).slice(0, 80), text: str(c.text).slice(0, 4000) })).filter((c) => c.text) : buildClauses(d);
-    const id = db.prepare('INSERT INTO agreements (tenant_id, data, start, end, created_by) VALUES (?,?,?,?,?)')
+    d.update_tenant = !!req.body.update_tenant;
+    const clauses = cleanClauses(req.body.clauses, d);
+    const id = db.prepare("INSERT INTO agreements (tenant_id, data, start, end, created_by, status) VALUES (?,?,?,?,?, 'draft')")
       .run(tid, JSON.stringify({ ...d, clauses }), d.start, d.end, req.user.role === 'owner' ? 'Owner' : req.user.name).lastInsertRowid;
-    if (req.body.update_tenant) db.prepare('UPDATE tenants SET agreement_start = ?, agreement_end = ? WHERE id = ?').run(d.start, d.end, tid);
+    if (req.body.finalise) finalise({ id, tenant_id: tid }, d);
+    res.json({ id, status: req.body.finalise ? 'final' : 'draft' });
+  }));
+  /** Open a saved agreement for editing (form details + its clauses as they were saved). */
+  app.get('/api/agreements/:id', anyUser, wrap((req, res) => {
+    const a = getAgr(req, 'make');
+    const { clauses, ...d } = JSON.parse(a.data);
+    res.json({ id: a.id, tenant_id: a.tenant_id, status: a.status, created_by: a.created_by, created_at: a.created_at, updated_at: a.updated_at, finalised_at: a.finalised_at,
+      data: d, clauses: clauses || buildClauses(d), checks: checks(d) });
+  }));
+  /** Change a draft. A final agreement is locked: make a new one instead. */
+  app.put('/api/agreements/:id', anyUser, wrap((req, res) => {
+    const a = getAgr(req, 'make');
+    if (a.status !== 'draft') throw new Error('This agreement is final and can no longer be changed. Make a new one instead.');
+    const d = normalise(req.body.data || {}, draft(a.tenant_id));
+    d.update_tenant = !!req.body.update_tenant;
+    const clauses = cleanClauses(req.body.clauses, d);
+    db.prepare("UPDATE agreements SET data = ?, start = ?, end = ?, updated_at = datetime('now','localtime') WHERE id = ?").run(JSON.stringify({ ...d, clauses }), d.start, d.end, a.id);
+    if (req.body.finalise) finalise(a, d);
+    res.json({ id: a.id, status: req.body.finalise ? 'final' : 'draft' });
+  }));
+  app.post('/api/agreements/:id/finalise', anyUser, wrap((req, res) => {
+    const a = getAgr(req, 'make');
+    if (a.status !== 'draft') throw new Error('Already final');
+    finalise(a, JSON.parse(a.data));
+    res.json({ ok: true });
+  }));
+  /** A final agreement can be copied into a new draft (e.g. for renewal or to correct it). */
+  app.post('/api/agreements/:id/copy', anyUser, wrap((req, res) => {
+    const a = getAgr(req, 'make');
+    const id = db.prepare("INSERT INTO agreements (tenant_id, data, start, end, created_by, status) VALUES (?,?,?,?,?, 'draft')")
+      .run(a.tenant_id, a.data, a.start, a.end, req.user.role === 'owner' ? 'Owner' : req.user.name).lastInsertRowid;
     res.json({ id });
   }));
   app.get('/api/tenants/:id/agreements', anyUser, wrap((req, res) => {
     if (!canRead(req.user, req.params.id)) throw new Error('Tenant not found');
-    res.json(db.prepare('SELECT id, start, end, created_by, created_at FROM agreements WHERE tenant_id = ? ORDER BY id DESC').all(req.params.id));
+    const tenant = req.user.role === 'tenant';
+    res.json(db.prepare(`SELECT id, start, end, created_by, created_at, status, finalised_at, updated_at FROM agreements WHERE tenant_id = ? ${tenant ? "AND status = 'final'" : ''} ORDER BY id DESC`).all(req.params.id));
   }));
   app.delete('/api/agreements/:id', anyUser, wrap((req, res) => {
     const a = db.prepare('SELECT tenant_id FROM agreements WHERE id = ?').get(req.params.id);
@@ -223,10 +269,9 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
   }));
 
   app.get('/api/agreements/:id/pdf', anyUser, wrap(async (req, res) => {
-    const a = db.prepare('SELECT * FROM agreements WHERE id = ?').get(req.params.id);
-    if (!a || !canRead(req.user, a.tenant_id)) throw new Error('Not found');
+    const a = getAgr(req, 'read');
     const d = JSON.parse(a.data);
-    const buf = await agreementPdf(d);
+    const buf = await agreementPdf(d, a.status === 'draft');
     res.type('pdf').set('Content-Disposition', `inline; filename="Rent-Agreement-${(d.tenant_name || 'tenant').replace(/[^\w]+/g, '_')}.pdf"`).send(buf);
   }));
 }
@@ -276,7 +321,7 @@ function consentText(d, hi) {
   };
 }
 
-function agreementPdf(d) {
+function agreementPdf(d, isDraft = false) {
   const hi = d.lang === 'hi';
   const T = hi ? HI.PDF_HI : EN;
   const doc = new PDFDocument({ size: 'A4', margins: { top: 60, bottom: 60, left: 60, right: 60 }, bufferPages: true });
@@ -348,6 +393,19 @@ function agreementPdf(d) {
     const y0 = doc.y;
     doc.font('R').fontSize(fs).text(L.place, 60, y0).text(L.date, 60, y0 + 20);
     doc.text(L.sign, 340, y0 + 40).text(L.name, 340, y0 + 60);
+  }
+  // DRAFT mark on every page until it is finalised
+  if (isDraft) {
+    const all = doc.bufferedPageRange().count;
+    for (let i = 0; i < all; i++) {
+      doc.switchToPage(i);
+      const bm = doc.page.margins.bottom; doc.page.margins.bottom = 0;
+      const mark = hi ? 'मसौदा  DRAFT' : 'DRAFT';
+      doc.save().translate(297, 421).rotate(-45).font('B').fontSize(hi ? 64 : 96).fillColor('#c0392b').fillOpacity(0.2);
+      const w = doc.widthOfString(mark);
+      doc.text(mark, -w / 2, hi ? -45 : -55, { width: w + 20, lineBreak: false, align: 'left', characterSpacing: 0, wordSpacing: 0, continued: false }).restore();
+      doc.fillOpacity(1).fillColor('#000'); doc.page.margins.bottom = bm;
+    }
   }
   // page numbers + initials line on the agreement pages
   for (let i = 0; i < agreementPages; i++) {

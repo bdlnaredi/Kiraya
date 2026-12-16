@@ -355,6 +355,9 @@ CREATE TABLE IF NOT EXISTS maint_logs (
   id INTEGER PRIMARY KEY, task_id INTEGER NOT NULL REFERENCES maint_tasks(id) ON DELETE CASCADE, done_on TEXT NOT NULL, cost REAL DEFAULT 0,
   note TEXT DEFAULT '', photo TEXT, done_by TEXT DEFAULT '', vendor_id INTEGER, expense_id INTEGER, created_at TEXT DEFAULT (datetime('now','localtime')));
 `);
+addColumn('agreements', 'status', "TEXT DEFAULT 'final'"); // draft = can still be edited; final = locked
+addColumn('agreements', 'finalised_at', 'TEXT');
+addColumn('agreements', 'updated_at', 'TEXT');
 addColumn('tickets', 'vendor_id', 'INTEGER REFERENCES vendors(id) ON DELETE SET NULL');
 addColumn('expenses', 'vendor_id', 'INTEGER REFERENCES vendors(id) ON DELETE SET NULL');
 

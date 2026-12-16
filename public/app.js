@@ -1753,16 +1753,31 @@ async function inspectionPage(id) {
 async function agreementsSection(t, el) {
   const list = await api(`/api/tenants/${t.id}/agreements`);
   const canM = STATE.user.role !== 'tenant';
-  el.innerHTML = `<div class="card" style="padding:4px 14px"><ul class="list">${list.map((a) => `<li><div class="avatar">📜</div><div class="main"><div class="t">${niceDate(a.start)} → ${niceDate(a.end)}</div><div class="s">Made by ${esc(a.created_by)} · ${niceDate(a.created_at.slice(0, 10))}</div></div>
-      <a class="btn small" target="_blank" href="/api/agreements/${a.id}/pdf">PDF</a>${canM ? `<button class="btn small danger" data-adel="${a.id}">✕</button>` : ''}</li>`).join('') || '<li class="empty">No rent agreement made in Kiraya yet</li>'}</ul></div>
+  el.innerHTML = `<div class="card" style="padding:4px 14px"><ul class="list">${list.map((a) => `<li style="flex-wrap:wrap"><div class="avatar">📜</div><div class="main"><div class="t">${niceDate(a.start)} → ${niceDate(a.end)} ${a.status === 'draft' ? '<span class="pill partial">Draft</span>' : canM ? '<span class="pill paid">Final</span>' : ''}</div>
+      <div class="s">${a.status === 'draft' ? `Not final yet — you can still change it${a.updated_at ? ' · edited ' + niceDate(a.updated_at.slice(0, 10)) : ''}` : `Made by ${esc(a.created_by)} · ${niceDate((a.finalised_at || a.created_at).slice(0, 10))}`}</div></div>
+      <div class="actions" style="width:100%;margin:6px 0 4px;justify-content:flex-end">${a.status === 'draft' ? `<button class="btn small primary" data-aed="${a.id}">✏️ Edit</button><a class="btn small" target="_blank" href="/api/agreements/${a.id}/pdf">Preview PDF</a><button class="btn small" data-afin="${a.id}">✓ Finalise</button>`
+        : `<a class="btn small primary" target="_blank" href="/api/agreements/${a.id}/pdf">PDF</a>${canM ? `<button class="btn small" data-acopy="${a.id}">Copy to new draft</button>` : ''}`}${canM ? `<button class="btn small danger" data-adel="${a.id}">✕</button>` : ''}</div></li>`).join('') || '<li class="empty">No rent agreement made in Kiraya yet</li>'}</ul></div>
     ${canM ? '<button class="btn primary block" id="newagr">📜 Make rent agreement</button>' : ''}`;
+  const again = () => agreementsSection(t, el);
   $('#newagr', el) && ($('#newagr', el).onclick = () => go(`agreement/${t.id}`));
-  $$('[data-adel]', el).forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this saved agreement?', 'Delete')) { await api('/api/agreements/' + b.dataset.adel, { method: 'DELETE' }); agreementsSection(t, el); } }));
+  $$('[data-aed]', el).forEach((b) => (b.onclick = () => go(`agreement/${t.id}/${b.dataset.aed}`)));
+  $$('[data-afin]', el).forEach((b) => (b.onclick = async () => { if (await confirmBox('Finalise this agreement? After this it can\'t be changed, and the tenant can see and download it.', 'Finalise')) { await api(`/api/agreements/${b.dataset.afin}/finalise`, { method: 'POST' }).catch(fail); toast('Agreement is final'); again(); } }));
+  $$('[data-acopy]', el).forEach((b) => (b.onclick = async () => { const r = await api(`/api/agreements/${b.dataset.acopy}/copy`, { method: 'POST' }).catch(fail); if (r) go(`agreement/${t.id}/${r.id}`); }));
+  $$('[data-adel]', el).forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this saved agreement?', 'Delete')) { await api('/api/agreements/' + b.dataset.adel, { method: 'DELETE' }); again(); } }));
 }
-async function agreementPage(tenantId) {
-  setTop('Rent agreement', { back: `tenant/${tenantId}` });
-  let st = await api(`/api/tenants/${tenantId}/agreement-draft`);
-  let clausesEdited = false;
+async function agreementPage(arg) {
+  const [tenantId, firstId] = String(arg).split('~');
+  let agrId = firstId ? Number(firstId) : null;
+  setTop(agrId ? 'Edit rent agreement' : 'Rent agreement', { back: `tenant/${tenantId}/agreements` });
+  let st = await api(agrId ? `/api/agreements/${agrId}` : `/api/tenants/${tenantId}/agreement-draft`);
+  if (st.status === 'final') {
+    view(`<div class="card"><h2>This agreement is final</h2><p class="hint">A finalised agreement can't be changed. Make a copy as a new draft to correct or renew it.</p>
+      <div class="actions"><a class="btn" target="_blank" href="/api/agreements/${agrId}/pdf">PDF</a><button class="btn primary" id="cp">Copy to new draft</button></div></div>`);
+    $('#cp').onclick = async () => { const r = await api(`/api/agreements/${agrId}/copy`, { method: 'POST' }); go(`agreement/${tenantId}/${r.id}`); };
+    return;
+  }
+  let clausesEdited = !!agrId; // a saved draft keeps its clause text unless you rebuild it
+  let dirty = false;
   const F = [
     { legend: 'Agreement', cols: true, fields: [{ name: 'lang', label: 'Language of agreement', type: 'select', full: true, options: [['en', 'English'], ['hi', 'हिंदी (Hindi)']] }, { name: 'purpose', label: 'Premises use', type: 'select', options: [['residential', 'Residential'], ['commercial', 'Commercial / shop / office']] },
       { name: 'law', label: 'State law', type: 'select', options: [['rajasthan', 'Rajasthan (Rent Control Act 2001)'], ['mta', 'State with Model Tenancy Act'], ['general', 'Other state (general)']] },
@@ -1793,11 +1808,27 @@ async function agreementPage(tenantId) {
       <div class="card"><h2>Legal checks</h2><ul class="list" id="chk">${chkHtml(st.checks)}</ul></div>
       <div class="card"><form id="agf">${F.map((f) => fieldHtml(f, st.data)).join('')}</form><button class="btn block" id="refresh">↻ Update clauses from these details</button></div>
       <div class="card"><h2>Clauses <small>${st.clauses.length}</small></h2><div id="cls">${st.clauses.map((c, n) => `<div class="f"><label>${n + 1}. <input value="${esc(c.title)}" data-ct="${n}" style="display:inline-block;width:auto;min-height:30px;padding:4px 8px"></label><textarea data-cx="${n}" style="min-height:110px">${esc(c.text)}</textarea></div>`).join('')}</div></div>
-      <div class="card"><label class="check"><input type="checkbox" id="updt" checked> Also update the tenant's agreement dates</label><button class="btn primary block" id="save" style="margin-top:10px">Save & make PDF</button></div>`);
-    $$('#cls textarea, #cls input').forEach((x) => x.addEventListener('input', () => { clausesEdited = true; }));
+      <div class="card" style="position:sticky;bottom:calc(var(--tabs-h) + 8px);z-index:5;box-shadow:0 -4px 16px #0002">
+        <div class="hint" style="margin:0 0 8px">${agrId ? `<span class="pill partial">Draft</span> Saved — you can keep changing it until you finalise.` : 'Save as a draft first: you can check the PDF and keep editing. Finalise when everything is right.'}</div>
+        <label class="check"><input type="checkbox" id="updt" ${st.data.update_tenant === false ? '' : 'checked'}> Also update the tenant's agreement dates (when finalised)</label>
+        <div class="actions"><button class="btn" id="savedraft" style="flex:1">💾 Save draft</button><button class="btn" id="prev" style="flex:1">👁️ Preview PDF</button></div>
+        <button class="btn primary block" id="fin" style="margin-top:8px">✓ Finalise agreement</button></div>`);
+    $$('#cls textarea, #cls input').forEach((x) => x.addEventListener('input', () => { clausesEdited = true; dirty = true; }));
     $('#refresh').onclick = refresh;
-    $$('#agf input, #agf select').forEach((x) => x.addEventListener('change', () => { if (!clausesEdited) refresh(); }));
-    $('#save').onclick = save;
+    $$('#agf input, #agf select, #agf textarea').forEach((x) => x.addEventListener('change', () => { dirty = true; if (!clausesEdited) refresh(); }));
+    $('#savedraft').onclick = () => save(false).then((ok) => ok && toast('Draft saved'));
+    $('#prev').onclick = async () => {
+      const ok = await save(false); if (!ok) return;
+      const s = openModal(`<h3>Draft saved</h3><p class="hint">The PDF shows a <b>DRAFT</b> mark on every page until you finalise it.</p><div class="actions"><a class="btn primary" target="_blank" href="/api/agreements/${agrId}/pdf" style="flex:1">Open draft PDF</a><button class="btn" id="cls2">Keep editing</button></div>`);
+      $('#cls2', s).onclick = closeModal;
+    };
+    $('#fin').onclick = async () => {
+      if (!(await confirmBox('Finalise this agreement? After this it can\'t be changed, the DRAFT mark is removed, and the tenant can see and download it.', 'Finalise'))) return;
+      if (!(await save(true))) return;
+      const s = openModal(`<h3>Agreement is final</h3><p>Print it on stamp paper / e-stamp, sign every page (owner, tenant and two witnesses), then get it notarised${Number($('[name=months]').value) > 11 ? ' and <b>registered at the Sub-Registrar</b>' : ''}.</p>
+        <div class="actions"><a class="btn primary" target="_blank" href="/api/agreements/${agrId}/pdf" style="flex:1">Open PDF</a><button class="btn" id="okag">Done</button></div>`);
+      $('#okag', s).onclick = () => { closeModal(); go(`tenant/${tenantId}/agreements`); };
+    };
   };
   const chkHtml = (cs) => cs.map((c) => `<li><div class="main"><div class="s" style="color:var(--ink);font-size:14px">${c.level === 'warn' ? '⚠️' : 'ℹ️'} ${esc(c.text)}</div></div></li>`).join('');
   const formData = () => readForm($('#agf'));
@@ -1807,14 +1838,16 @@ async function agreementPage(tenantId) {
     st = await api(`/api/tenants/${tenantId}/agreement-preview`, { body: { data: formData() } }).catch((e) => { fail(e); return st; });
     clausesEdited = false; draw(); window.scrollTo(0, y);
   }
-  async function save() {
+  async function save(finalise) {
     const clauses = st.clauses.map((c, n) => ({ title: $(`[data-ct="${n}"]`).value, text: $(`[data-cx="${n}"]`).value }));
+    const body = { data: formData(), clauses, update_tenant: $('#updt').checked, finalise };
     try {
-      const r = await api(`/api/tenants/${tenantId}/agreements`, { body: { data: formData(), clauses, update_tenant: $('#updt').checked } });
-      const s = openModal(`<h3>Agreement saved</h3><p>Print it on stamp paper / e-stamp, sign every page (owner, tenant and two witnesses), then get it notarised${Number($('[name=months]').value) > 11 ? ' and <b>registered at the Sub-Registrar</b>' : ''}.</p>
-        <div class="actions"><a class="btn primary" target="_blank" href="/api/agreements/${r.id}/pdf" style="flex:1">Open PDF</a><button class="btn" id="okag">Done</button></div>`);
-      $('#okag', s).onclick = () => { closeModal(); go(`tenant/${tenantId}`); };
-    } catch (e) { fail(e); }
+      const r = await api(agrId ? `/api/agreements/${agrId}` : `/api/tenants/${tenantId}/agreements`, { method: agrId ? 'PUT' : 'POST', body });
+      if (!agrId) { agrId = r.id; history.replaceState(null, '', `#agreement/${tenantId}/${agrId}`); setTop('Edit rent agreement', { back: `tenant/${tenantId}/agreements` }); }
+      st.clauses = clauses; clausesEdited = true; dirty = false;
+      if (!finalise) { const y = window.scrollY; draw(); window.scrollTo(0, y); }
+      return true;
+    } catch (e) { fail(e); return false; }
   }
   draw();
 }

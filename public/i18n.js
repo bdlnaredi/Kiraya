@@ -188,7 +188,9 @@ Object.assign(KIRAYA_HI, {
   'Upcoming': 'आने वाले', 'Usual deposit ₹': 'सामान्य जमानत ₹', 'Usual rent ₹': 'सामान्य किराया ₹', 'Usual vendor': 'सामान्य वेंडर', 'Value ₹ (each)': 'कीमत ₹ (प्रति)', 'Vendor': 'वेंडर', 'Water ₹': 'पानी ₹',
   'Witness 1 name': 'गवाह 1 नाम', 'Witness 1 address': 'गवाह 1 पता', 'Witness 2 name': 'गवाह 2 नाम', 'Witness 2 address': 'गवाह 2 पता', 'With permission': 'अनुमति से', 'Works in': 'काम करते हैं',
   'Your phones': 'आपके फ़ोन', 'Your code': 'आपका कोड', '🟢 Later': '🟢 बाद में', '🟠 Due soon': '🟠 जल्द', '🔴 Overdue': '🔴 देरी', '— nobody —': '— कोई नहीं —', '— staff / self —': '— स्टाफ़ / खुद —', '— All —': '— सभी —',
-  'Language': 'भाषा', 'Report a problem in my unit': 'मेरी यूनिट में समस्या बताएँ', 'ID & verification documents': 'पहचान और सत्यापन दस्तावेज़', 'Submitted To Police': 'पुलिस को दिया',
+  'Language': 'भाषा', 'Draft': 'मसौदा', 'Final': 'अंतिम', 'Edit rent agreement': 'किराया अनुबंध बदलें', '💾 Save draft': '💾 मसौदा सेव करें', '👁️ Preview PDF': '👁️ PDF देखें',
+  '✓ Finalise agreement': '✓ अनुबंध अंतिम करें', 'Preview PDF': 'PDF देखें', '✓ Finalise': '✓ अंतिम करें', '✏️ Edit': '✏️ बदलें', 'Copy to new draft': 'नए मसौदे में कॉपी करें', 'Draft saved': 'मसौदा सेव हो गया',
+  'Agreement is final': 'अनुबंध अंतिम हो गया', 'Open draft PDF': 'मसौदा PDF खोलें', 'Keep editing': 'बदलाव जारी रखें', 'Finalise': 'अंतिम करें', 'Report a problem in my unit': 'मेरी यूनिट में समस्या बताएँ', 'ID & verification documents': 'पहचान और सत्यापन दस्तावेज़', 'Submitted To Police': 'पुलिस को दिया',
   'Verified By Police': 'पुलिस ने सत्यापित किया', 'Not Done': 'नहीं हुआ', 'tap': 'टैप करें', 'Unit owner': 'यूनिट मालिक', 'Building': 'बिल्डिंग', 'Inside': 'अंदर', 'Visitors today': 'आज के मेहमान',
   'Move-in': 'आते समय', 'Move-out': 'जाते समय', 'Amount due': 'देय रकम', 'Rent agreements': 'किराया अनुबंध', 'Repair': 'मरम्मत', 'Expected': 'अपेक्षित', 'App lock': 'ऐप लॉक',
 });
