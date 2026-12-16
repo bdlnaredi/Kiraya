@@ -127,6 +127,19 @@ The server address is **never stored in this repo** and is never shown in the ap
 
 Repository secrets needed for the build: `KIRAYA_URL`, `KEYSTORE_BASE64` (the signing key, base64 encoded) and `KEYSTORE_PASSWORD`. Every update must be signed with the same key so it installs over the old version.
 
+## Forgot PIN / password (email recovery)
+
+Anyone can tap **Forgot PIN / password?** on the login screen, enter their mobile number and get a 6-digit code by email (valid 15 minutes, at most 3 codes an hour, 5 tries). They then set a new PIN or password and are logged in, and every other phone they were logged in on is logged out. A "your PIN was changed" email is also sent.
+
+- The code goes to the email in the person's profile: tenants and staff can add it under **Edit details**, unit owners have theirs set by the main owner, and the main owner sets theirs in **Settings → Email**. People with no email saved see a reminder in their Account screen.
+- **Set up sending once** in Settings → Email. With Gmail:
+  1. Turn on 2-Step Verification in your Google account.
+  2. Open myaccount.google.com/apppasswords and make an app password named "Kiraya".
+  3. Paste it into Settings → Email and tap **Save & send test email**.
+  Other email services work with their SMTP server and port.
+- **Main owner locked out with no email set up:** in the Kiraya data folder (`appdata/kiraya` on Unraid), create `reset-owner-password.txt` containing the new password (at least 6 characters), then restart the container. The file is deleted after use.
+- The owner can still give any tenant a new PIN from the tenant's page.
+
 ## First start
 1. Install the Kiraya app, open it and create the owner account, including your UPI ID.
 2. **More → Buildings & units**: add your building, then its rooms, flats or shops.

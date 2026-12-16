@@ -182,7 +182,7 @@ window.addEventListener('hashchange', route);
 
 async function boot() {
   const s = await api('/api/status');
-  STATE.user = s.user; STATE.setup = s.setup_needed; STATE.business = s.business_name; STATE.app_link = s.app_link; STATE.tenant_features = s.tenant_features || []; STATE.advance = s.rent_in_advance; STATE.dueDay = s.default_due_day;
+  STATE.user = s.user; STATE.recoveryEmail = s.recovery_email; STATE.setup = s.setup_needed; STATE.business = s.business_name; STATE.app_link = s.app_link; STATE.tenant_features = s.tenant_features || []; STATE.advance = s.rent_in_advance; STATE.dueDay = s.default_due_day;
   route();
 }
 
@@ -191,11 +191,45 @@ function loginPage() {
   setTop(STATE.business || 'Kiraya');
   view(`<div class="auth card"><img class="logo" src="/icon.svg" alt=""><h2>${esc(STATE.business || 'Kiraya')}</h2><p class="sub">Owners and tenants log in here</p>
     <form id="lf">${fieldHtml({ name: 'phone', label: 'Mobile number', type: 'tel', req: true }, {})}${fieldHtml({ name: 'password', label: 'Password or PIN', type: 'password', req: true }, {})}
-    <button class="btn primary block">Log in</button><p class="hint" style="text-align:center;margin-top:14px">Tenant? Ask your owner for your 4-digit PIN.</p></form><div style="display:flex;justify-content:center;margin-top:12px">${langSwitch()}</div></div>`);
+    <button class="btn primary block">Log in</button><p style="text-align:center;margin:12px 0 0"><a href="#" id="forgot">Forgot PIN / password?</a></p><p class="hint" style="text-align:center;margin-top:8px">Tenant? Ask your owner for your 4-digit PIN.</p></form><div style="display:flex;justify-content:center;margin-top:12px">${langSwitch()}</div></div>`);
+  $('#forgot').onclick = (e) => { e.preventDefault(); forgotPage($('#lf [name=phone]').value); };
   $('#lf').onsubmit = async (e) => {
     e.preventDefault();
     try { await api('/api/login', { body: readForm(e.target) }); clearSaved(); await boot(); go(''); } catch (err) { fail(err); }
   };
+}
+/** Forgot PIN / password: code by email, then a new PIN / password. */
+function forgotPage(phone0 = '') {
+  setTop('Forgot PIN / password', {});
+  let phone = '';
+  const step1 = () => {
+    view(`<div class="auth card"><h2>Forgot PIN / password?</h2><p class="sub">We'll email a 6-digit code to the email saved in your profile.</p>
+      <form id="ff">${fieldHtml({ name: 'phone', label: 'Your mobile number (login)', type: 'tel', req: true }, { phone: phone0 })}<button class="btn primary block">Send code</button></form>
+      <p style="text-align:center;margin-top:14px"><a href="#" id="back">← Back to log in</a></p>
+      <details style="margin-top:14px"><summary class="hint">Owner locked out?</summary><p class="hint">If no email is set up, open the Kiraya data folder on the server (on Unraid: <b>appdata/kiraya</b>), make a text file named <b>reset-owner-password.txt</b> with your new password (at least 6 characters) inside, and restart the Kiraya container. The file is deleted after use.</p></details></div>`);
+    $('#back').onclick = (e) => { e.preventDefault(); loginPage(); };
+    $('#ff').onsubmit = async (e) => {
+      e.preventDefault(); phone = readForm(e.target).phone; const btn = $('#ff button'); btn.disabled = true; btn.textContent = 'Sending…';
+      try { const r = await api('/api/forgot', { body: { phone } }); if (r.sent) step2(r); else { view(`<div class="auth card"><h2>Can't send a code</h2><p>${esc(r.message)}</p><button class="btn block" id="b2">← Back</button></div>`); $('#b2').onclick = step1; } }
+      catch (err) { fail(err); btn.disabled = false; btn.textContent = 'Send code'; }
+    };
+  };
+  const step2 = (r) => {
+    const what = r.pin ? 'PIN' : 'password';
+    view(`<div class="auth card"><h2>Check your email</h2><p class="sub">We sent a 6-digit code to <b>${esc(r.to)}</b>. It works for 15 minutes. Also look in Spam.</p>
+      <form id="rf">${fieldHtml({ name: 'code', label: 'Code from the email', type: 'tel', req: true, ph: '6 digits' }, {})}
+      ${fieldHtml({ name: 'new', label: r.pin ? 'New PIN (4 to 8 digits)' : 'New password (min 6 characters)', type: r.pin ? 'tel' : 'password', req: true }, {})}
+      ${fieldHtml({ name: 'new2', label: `New ${what} again`, type: r.pin ? 'tel' : 'password', req: true }, {})}
+      <button class="btn primary block">Set new ${what} & log in</button></form>
+      <p style="text-align:center;margin-top:14px"><a href="#" id="again">Send a new code</a></p></div>`);
+    $('#again').onclick = (e) => { e.preventDefault(); phone0 = phone; step1(); };
+    $('#rf').onsubmit = async (e) => {
+      e.preventDefault(); const d = readForm(e.target);
+      if (d.new !== d.new2) return toast(`The two ${what}s are not the same`, true);
+      try { await api('/api/forgot/reset', { body: { phone, code: d.code, new: d.new } }); clearSaved(); await boot(); toast(`New ${what} saved`); go(''); route(); } catch (err) { fail(err); }
+    };
+  };
+  step1();
 }
 function setupPage() {
   setTop('Welcome to Kiraya');
@@ -204,6 +238,7 @@ function setupPage() {
       { name: 'business_name', label: 'Business / building name', ph: 'e.g. Sharma Residency' },
       { name: 'name', label: 'Your name', req: true }, { name: 'phone', label: 'Your mobile number (login)', type: 'tel', req: true },
       { name: 'password', label: 'Password (min 6 characters)', type: 'password', req: true },
+      { name: 'email', label: 'Your email (to reset a forgotten password)', type: 'email' },
       { name: 'upi_id', label: 'UPI ID to receive rent', ph: 'yourname@okhdfcbank', hint: 'Tenants pay to this. You can change it later in Settings.' },
       { name: 'upi_name', label: 'Name on UPI account' },
     ].map((f) => fieldHtml(f, {})).join('')}<button class="btn primary block">Create account</button></form></div>`);
@@ -698,14 +733,23 @@ async function settingsPage() {
     { legend: 'Show to tenants', fields: [...TENANT_FEATURE_LIST.map(([f, l, h]) => ({ name: 'tf_' + f, label: l, type: 'checkbox', hint: h }))] },
     { legend: 'Gate & visitors', fields: [{ name: 'visitor_approval', label: 'Tenant must OK before the guard lets in…', type: 'select', options: [['guests', 'Guests, service & others (deliveries and cabs go straight in)'], ['all', 'Everyone, including deliveries and cabs'], ['none', 'Nobody — guard decides']] }] },
     { legend: 'Rent agreements', cols: true, fields: [{ name: 'agreement_law', label: 'State law', type: 'select', full: true, options: [['rajasthan', 'Rajasthan (Rent Control Act 2001)'], ['mta', 'State with Model Tenancy Act'], ['general', 'Other state (general)']] }, { name: 'agreement_city', label: 'City / town (place of signing, courts)', full: true }] },
+    { legend: 'Email — forgotten PIN / password', fields: [{ name: 'owner_email', label: 'Your email (owner)', type: 'email', hint: 'Your password reset code comes here' },
+      { name: 'smtp_user', label: 'Send emails from (Gmail address)', type: 'email', ph: 'yourname@gmail.com' },
+      { name: 'smtp_pass', label: 'Gmail app password', type: 'password', ph: s.smtp_pass_set ? 'Saved — leave blank to keep' : '16 letters from Google', hint: 'Not your normal Gmail password. Turn on 2-Step Verification in your Google account, then open myaccount.google.com/apppasswords, make one named Kiraya and paste it here.' },
+      { name: 'smtp_host', label: 'SMTP server (Gmail: smtp.gmail.com)' }, { name: 'smtp_port', label: 'SMTP port (Gmail: 465)', type: 'number', step: 1 }] },
     { legend: 'App & receipts', fields: [{ name: 'app_link', label: 'Kiraya Android app download link', hint: 'Sent to new tenants with their PIN' }, { name: 'receipt_footer', label: 'Footer on bills & receipts' }] },
   ].map((f) => fieldHtml(f, s)).join('')}<button class="btn primary block">Save settings</button></form></div>`);
+  const emf = $$('#stf fieldset').find((f) => f.querySelector('legend')?.textContent === 'Email — forgotten PIN / password');
+  emf?.querySelector('legend').insertAdjacentHTML('afterend', `<p class="hint" style="margin-top:0">Lets you, your staff, unit owners and tenants reset a forgotten PIN / password with a code sent to the email in their profile. Status: <b>${s.smtp_user && s.smtp_pass_set ? 'set up' : 'not set up'}</b></p>`);
+  emf?.insertAdjacentHTML('beforeend', '<button type="button" class="btn small" id="mtest">Save & send test email</button>');
+  $('#mtest') && ($('#mtest').onclick = async () => { if (!(await saveAll(true))) return; toast('Sending…'); try { const r = await api('/api/email/test', { body: {} }); toast('Test email sent to ' + r.to); } catch (err) { fail(err); } });
   const tfs = $$('#stf fieldset').find((f) => f.querySelector('legend')?.textContent === 'Show to tenants');
   tfs?.querySelector('legend').insertAdjacentHTML('afterend', '<p class="hint" style="margin-top:0">Ticked = tenants see it in their app. Not ticked = only you and your staff can use it, and tenants get no notifications for it. Rent, bills, payments, deposit, repairs and their profile are always shown.</p>');
-  $('#stf').onsubmit = async (e) => { e.preventDefault(); try { const body = readForm(e.target);
+  const saveAll = async (quiet) => { try { const body = readForm($('#stf'));
       body.tenant_features = TENANT_FEATURE_LIST.map(([f]) => f).filter((f) => body['tf_' + f]).join(',');
       for (const k of Object.keys(body)) if (k.startsWith('tf_')) delete body[k];
-      const r = await api('/api/settings', { method: 'PUT', body }); STATE.business = r.business_name; STATE.advance = r.rent_in_advance !== '0'; STATE.dueDay = Number(r.default_due_day) || 25; STATE.tenant_features = (r.tenant_features || '').split(',').filter(Boolean); toast('Settings saved'); } catch (err) { fail(err); } };
+      const r = await api('/api/settings', { method: 'PUT', body }); STATE.business = r.business_name; STATE.advance = r.rent_in_advance !== '0'; STATE.dueDay = Number(r.default_due_day) || 25; STATE.tenant_features = (r.tenant_features || '').split(',').filter(Boolean); if (!quiet) toast('Settings saved'); if (r.smtp_pass_set) { const pw = $('#stf [name=smtp_pass]'); pw.value = ''; pw.placeholder = 'Saved — leave blank to keep'; } return true; } catch (err) { fail(err); return false; } };
+  $('#stf').onsubmit = (e) => { e.preventDefault(); saveAll(); };
 }
 
 // ---------- unit owners (main owner only) ----------
@@ -1653,8 +1697,13 @@ function langSwitch() {
   return `<div class="seg langseg" data-notr style="margin:0"><button type="button" class="${hi ? '' : 'on'}" onclick="kirayaSetLang('en')">English</button><button type="button" class="${hi ? 'on' : ''}" onclick="kirayaSetLang('hi')">हिंदी</button></div>`;
 }
 const lockable = () => inApp() && typeof window.KirayaApp.lockAvailable === 'function' && window.KirayaApp.lockAvailable();
+function recoveryCard() {
+  if (STATE.recoveryEmail !== false) return '';
+  const owner = isOwner();
+  return `<div class="card" style="border-left:4px solid #e6a700"><h2 style="font-size:15px">📧 Add your email</h2><div class="hint" style="margin-top:-4px">${owner ? 'Save your email and set up email sending in <a href="#settings">Settings → Email</a>, so you can reset a forgotten password.' : isLandlord() ? 'Ask the main owner to add your email, so you can reset a forgotten PIN.' : 'Add your email in your profile (Edit details) so you can reset a forgotten PIN yourself.'}</div></div>`;
+}
 function appUpdateCard() {
-  const prefs = `<div class="card"><h2>Language <small>भाषा</small></h2>${langSwitch()}
+  const prefs = recoveryCard() + `<div class="card"><h2>Language <small>भाषा</small></h2>${langSwitch()}
     ${lockable() ? `<label class="check" style="margin-top:14px"><input type="checkbox" id="applock" ${window.KirayaApp.lockEnabled() ? 'checked' : ''}> <span><b>App lock</b> — ask for fingerprint, face or phone PIN when the app opens</span></label>` : ''}</div>`;
   if (!inApp()) return prefs;
   return prefs + `<div class="card"><h2>Kiraya app <small>version ${esc(window.KirayaApp.appVersion())}</small></h2><div class="hint" style="margin-top:-4px">The app checks for updates by itself once a day.</div><div class="actions"><button class="btn" id="chkupd">Check for updates</button></div></div>`;

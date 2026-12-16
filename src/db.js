@@ -389,6 +389,7 @@ const DEFAULT_SETTINGS = {
   business_name: 'My Rentals',
   owner_name: '',
   owner_phone: '',
+  owner_email: '', smtp_host: 'smtp.gmail.com', smtp_port: '465', smtp_user: '', smtp_pass: '',
   upi_id: '',
   upi_name: '',
   rent_in_advance: '1', // 1 = a month's bill is due BEFORE that month starts

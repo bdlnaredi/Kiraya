@@ -17,6 +17,7 @@ const COMM = require('./community');
 const HELP = require('./helpers');
 const AMEN = require('./amenities');
 const LIST = require('./listings');
+const RECOVERY = require('./recovery');
 const AGR = require('./agreements');
 const INS = require('./inspections');
 const OPS = require('./ops');
@@ -99,20 +100,27 @@ function rateLimit(req) {
   if (a.length >= 10) throw new Error('Too many attempts. Try again in 15 minutes.');
   a.push(now); attempts.set(k, a);
 }
+const RECOVERY_EMAIL = (u) => {
+  const s = getSettings();
+  const e = u.role === 'owner' ? s.owner_email : u.role === 'tenant' ? db.prepare('SELECT email FROM tenants WHERE id = ?').get(u.tenant_id)?.email
+    : u.role === 'staff' ? db.prepare('SELECT email FROM staff WHERE id = ?').get(u.staff_id)?.email : db.prepare('SELECT email FROM landlords WHERE id = ?').get(u.landlord_id)?.email;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(e || '').trim());
+};
 const ownerExists = () => !!db.prepare("SELECT 1 FROM users WHERE role = 'owner'").get();
 
 app.get('/api/status', (req, res) => {
   const s = getSettings();
-  res.json({ setup_needed: !ownerExists(), user: currentUser(req), business_name: s.business_name, app_link: s.app_link, tenant_features: TENANT_FEATURES.filter(tenantFeatureOn), rent_in_advance: B.isAdvance(s), default_due_day: Number(s.default_due_day) || 25 });
+  const cu = currentUser(req);
+  res.json({ setup_needed: !ownerExists(), user: cu, recovery_email: cu ? !!RECOVERY_EMAIL(cu) : undefined, business_name: s.business_name, app_link: s.app_link, tenant_features: TENANT_FEATURES.filter(tenantFeatureOn), rent_in_advance: B.isAdvance(s), default_due_day: Number(s.default_due_day) || 25 });
 });
 
 app.post('/api/setup', wrap((req, res) => {
   if (ownerExists()) throw new Error('Already set up');
-  const { business_name, name, phone, password, upi_id, upi_name } = req.body;
+  const { business_name, name, phone, password, upi_id, upi_name, email } = req.body;
   if (!str(name) || normPhone(phone).length !== 10 || str(password).length < 6) throw new Error('Name, 10-digit phone and a password of at least 6 characters are needed');
   const id = db.prepare("INSERT INTO users (role, name, phone, pass_hash) VALUES ('owner', ?, ?, ?)")
     .run(str(name), normPhone(phone), bcrypt.hashSync(password, 10)).lastInsertRowid;
-  setSettings({ business_name: str(business_name) || 'My Rentals', owner_name: str(name), owner_phone: normPhone(phone), upi_id: str(upi_id), upi_name: str(upi_name) || str(name) });
+  setSettings({ business_name: str(business_name) || 'My Rentals', owner_name: str(name), owner_phone: normPhone(phone), upi_id: str(upi_id), upi_name: str(upi_name) || str(name), owner_email: str(email) });
   startSession(res, id);
   res.json({ ok: true });
 }));
@@ -187,10 +195,14 @@ function saveImage(dataUrl) {
 function canSeeTenant(req, tenantId) { return req.user.role === 'owner' || (req.user.role === 'staff' && req.user.perms.includes('rent')) || (scoped(req.user) && tenantOk(req.user, tenantId)) || req.user.tenant_id === tenantId; }
 
 // ---------- settings ----------
-const publicSettings = () => Object.fromEntries(Object.entries(getSettings()).filter(([k]) => !k.startsWith('gdrive_') && k !== 'push_service_account'));
+const SECRET_KEYS = ['push_service_account', 'smtp_pass'];
+const publicSettings = () => { const s = getSettings(); return { ...Object.fromEntries(Object.entries(s).filter(([k]) => !k.startsWith('gdrive_') && !SECRET_KEYS.includes(k))), smtp_pass_set: !!s.smtp_pass }; };
 app.get('/api/settings', owner, (req, res) => res.json(publicSettings()));
 app.put('/api/settings', owner, wrap((req, res) => {
-  setSettings(Object.fromEntries(Object.entries(req.body || {}).filter(([k]) => !k.startsWith('gdrive_') && k !== 'push_service_account')));
+  const b = { ...(req.body || {}) };
+  if (!str(b.smtp_pass)) delete b.smtp_pass; else b.smtp_pass = str(b.smtp_pass).replace(/\s+/g, ''); // blank = keep; Gmail app passwords are shown with spaces
+  delete b.smtp_pass_set;
+  setSettings(Object.fromEntries(Object.entries(b).filter(([k]) => !k.startsWith('gdrive_') && k !== 'push_service_account')));
   res.json(publicSettings());
 }));
 
@@ -590,6 +602,7 @@ COMM.register(app, { owner, anyUser, wrap, saveImage, unitLabel });
 HELP.register(app, { owner, anyUser, wrap, saveImage, unitLabel });
 AMEN.register(app, { owner, anyUser, can, wrap, unitLabel, tenantOk });
 const canOpenUnitPhoto = LIST.register(app, { anyUser, wrap, saveImage });
+RECOVERY.register(app, { wrap, rateLimit, startSession, owner });
 const canOpenAgreementFile = AGR.register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk });
 const canOpenInspectionPhoto = INS.register(app, { anyUser, wrap, saveImage, unitLabel, tenantOk });
 const ops = OPS.register(app, { anyUser, wrap, saveImage, unitLabel });
