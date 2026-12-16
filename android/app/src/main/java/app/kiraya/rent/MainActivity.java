@@ -205,6 +205,21 @@ public class MainActivity extends Activity {
         public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
             if (fileCallback != null) fileCallback.onReceiveValue(null);
             fileCallback = cb;
+            // "Take photo" buttons (capture) open the camera straight away
+            if (params.isCaptureEnabled()) {
+                try {
+                    cameraFile = new File(FilesProvider.dir(MainActivity.this), "camera-" + System.currentTimeMillis() + ".jpg");
+                    Intent cam = new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+                    Uri out = FilesProvider.uriFor(cameraFile);
+                    cam.putExtra(android.provider.MediaStore.EXTRA_OUTPUT, out);
+                    cam.setClipData(ClipData.newRawUri("photo", out));
+                    cam.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    startActivityForResult(cam, PICK_PHOTO);
+                    return true;
+                } catch (Exception e) {
+                    cameraFile = null; // no camera app: fall back to the normal picker below
+                }
+            }
             boolean pdf = false;
             for (String t : params.getAcceptTypes()) if (t != null && t.contains("pdf")) pdf = true;
             Intent pick = new Intent(Intent.ACTION_GET_CONTENT);

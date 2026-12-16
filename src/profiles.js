@@ -30,12 +30,19 @@ function saveFile(dataUrl) {
   return name;
 }
 
+/** One person renting several units has one profile and one set of ID documents across all their tenancies. */
+function same(type, id) {
+  if (type !== 'tenant') return [Number(id)];
+  const g = db.prepare('SELECT group_id FROM tenants WHERE id = ?').get(id)?.group_id;
+  return g ? db.prepare('SELECT id FROM tenants WHERE group_id = ?').all(g).map((r) => r.id) : [Number(id)];
+}
+const inSame = (type, id) => { const ids = same(type, id); return { sql: `id IN (${ids.map(() => '?').join(',')})`, ids }; };
 /** What may this user do with this profile? 'view' | 'docs' | 'edit' | 'verify' */
 function allowed(user, type, id, what) {
   id = Number(id);
   if (user.role === 'owner') return true;
   const P = user.perms || [];
-  if (user.role === 'tenant') return type === 'tenant' && user.tenant_id === id && ['view', 'docs', 'edit'].includes(what);
+  if (user.role === 'tenant') return type === 'tenant' && (user.tenant_id === id || (user.tenancies || []).includes(id)) && ['view', 'docs', 'edit'].includes(what);
   if (user.role === 'landlord') { // unit owner: only tenants living in their units
     if (type !== 'tenant') return false;
     const t = db.prepare('SELECT unit_id FROM tenants WHERE id = ?').get(id);
@@ -65,7 +72,8 @@ function getProfile(user, type, id) {
   if (!p) throw new Error('Not found');
   const canDocs = allowed(user, type, id, 'docs');
   const fullNumbers = user.role === 'owner' || (user.role === 'tenant') || (user.role === 'staff' && user.staff_id === Number(id) && type === 'staff');
-  let docs = canDocs ? db.prepare('SELECT * FROM documents WHERE owner_type = ? AND owner_id = ? ORDER BY id DESC').all(type, id) : [];
+  const ids = same(type, id);
+  let docs = canDocs ? db.prepare(`SELECT * FROM documents WHERE owner_type = ? AND owner_id IN (${ids.map(() => '?').join(',')}) ORDER BY id DESC`).all(type, ...ids) : [];
   docs = docs.map((d) => ({ ...d, doc_number: fullNumbers ? d.doc_number : mask(d.doc_number) }));
   const out = { type, id: p.id, name: p.name, phone: p.phone, photo: p.photo, active: p.active,
     verify_status: p.verify_status, verify_note: p.verify_note, verified_by: p.verified_by, verified_at: p.verified_at,
@@ -89,13 +97,15 @@ function updateProfile(user, type, id, body) {
   }
   const keys = Object.keys(o);
   if (!keys.length) return;
-  db.prepare(`UPDATE ${TABLE[type]} SET ${keys.map((k) => k + ' = ?').join(', ')} WHERE id = ?`).run(...keys.map((k) => o[k]), id);
+  const w = inSame(type, id);
+  db.prepare(`UPDATE ${TABLE[type]} SET ${keys.map((k) => k + ' = ?').join(', ')} WHERE ${w.sql}`).run(...keys.map((k) => o[k]), ...w.ids);
 }
 
 function setPhoto(user, type, id, dataUrl) {
   must(user, type, id, user.role === 'owner' || user.role === 'tenant' ? 'edit' : 'edit');
   if (!/^data:image\//.test(dataUrl || '')) throw new Error('Choose a photo');
-  db.prepare(`UPDATE ${TABLE[type]} SET photo = ? WHERE id = ?`).run(saveFile(dataUrl), id);
+  const w = inSame(type, id);
+  db.prepare(`UPDATE ${TABLE[type]} SET photo = ? WHERE ${w.sql}`).run(saveFile(dataUrl), ...w.ids);
 }
 
 function addDoc(user, type, id, b) {
@@ -105,11 +115,13 @@ function addDoc(user, type, id, b) {
   const r = db.prepare('INSERT INTO documents (owner_type, owner_id, doc_type, doc_number, file, file_back, uploaded_by) VALUES (?,?,?,?,?,?,?)')
     .run(type, id, b.doc_type, str(b.doc_number).toUpperCase(), saveFile(b.file), saveFile(b.file_back), user.role === 'owner' ? 'Owner' : user.name);
   if (b.doc_type === 'Police verification') {
-    db.prepare(`UPDATE ${TABLE[type]} SET police_status = CASE WHEN police_status = 'verified' THEN 'verified' ELSE 'submitted' END, police_ref = COALESCE(NULLIF(?, ''), police_ref) WHERE id = ?`)
-      .run(str(b.doc_number), id);
+    const w = inSame(type, id);
+    db.prepare(`UPDATE ${TABLE[type]} SET police_status = CASE WHEN police_status = 'verified' THEN 'verified' ELSE 'submitted' END, police_ref = COALESCE(NULLIF(?, ''), police_ref) WHERE ${w.sql}`)
+      .run(str(b.doc_number), ...w.ids);
   }
   // New papers mean the profile needs another look
-  db.prepare(`UPDATE ${TABLE[type]} SET verify_status = 'pending' WHERE id = ? AND verify_status = 'rejected'`).run(id);
+  const w2 = inSame(type, id);
+  db.prepare(`UPDATE ${TABLE[type]} SET verify_status = 'pending' WHERE ${w2.sql} AND verify_status = 'rejected'`).run(...w2.ids);
   return r.lastInsertRowid;
 }
 
@@ -137,8 +149,9 @@ function verify(user, type, id, b) {
   const vs = ['pending', 'verified', 'rejected'].includes(b.verify_status) ? b.verify_status : null;
   const ps = ['not_done', 'submitted', 'verified'].includes(b.police_status) ? b.police_status : null;
   const by = user.role === 'owner' ? 'Owner' : user.name;
-  if (vs) db.prepare(`UPDATE ${TABLE[type]} SET verify_status = ?, verify_note = ?, verified_by = ?, verified_at = ? WHERE id = ?`).run(vs, str(b.verify_note), by, now(), id);
-  if (ps) db.prepare(`UPDATE ${TABLE[type]} SET police_status = ?, police_ref = ?, police_date = ? WHERE id = ?`).run(ps, str(b.police_ref), date(b.police_date), id);
+  const w = inSame(type, id);
+  if (vs) db.prepare(`UPDATE ${TABLE[type]} SET verify_status = ?, verify_note = ?, verified_by = ?, verified_at = ? WHERE ${w.sql}`).run(vs, str(b.verify_note), by, now(), ...w.ids);
+  if (ps) db.prepare(`UPDATE ${TABLE[type]} SET police_status = ?, police_ref = ?, police_date = ? WHERE ${w.sql}`).run(ps, str(b.police_ref), date(b.police_date), ...w.ids);
 }
 
 /** Is this user allowed to open this uploaded file? (null = file isn't a profile file) */
@@ -157,8 +170,12 @@ function pendingList() {
   const docs = db.prepare("SELECT owner_type, owner_id, COUNT(*) c FROM documents WHERE status = 'pending' GROUP BY owner_type, owner_id").all();
   const out = [];
   for (const [type, table] of Object.entries(TABLE)) {
-    for (const p of db.prepare(`SELECT id, name, photo, verify_status, police_status FROM ${table} WHERE active = 1 AND verify_status <> 'verified'`).all()) {
-      const n = docs.find((d) => d.owner_type === type && d.owner_id === p.id)?.c || 0;
+    const seen = new Set();
+    for (const p of db.prepare(`SELECT id, name, photo, verify_status, police_status${type === 'tenant' ? ', group_id' : ''} FROM ${table} WHERE active = 1 AND verify_status <> 'verified' ORDER BY id`).all()) {
+      if (p.group_id) { if (seen.has(p.group_id)) continue; seen.add(p.group_id); }
+      const ids = p.group_id ? same(type, p.id) : [p.id];
+      const n = docs.filter((d) => d.owner_type === type && ids.includes(d.owner_id)).reduce((a, d) => a + d.c, 0);
+      delete p.group_id;
       out.push({ type, ...p, pending_docs: n });
     }
   }

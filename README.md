@@ -127,6 +127,19 @@ The server address is **never stored in this repo** and is never shown in the ap
 
 Repository secrets needed for the build: `KIRAYA_URL`, `KEYSTORE_BASE64` (the signing key, base64 encoded) and `KEYSTORE_PASSWORD`. Every update must be signed with the same key so it installs over the old version.
 
+## One tenant, several units
+
+When the same person rents more than one unit, open them in Tenants → **Details** → **+ Add another unit** (or **Link an existing tenancy** if you had added them separately before).
+- Each unit keeps its own rent, bills, meter readings, deposit and inspections, so nothing is mixed up.
+- The person keeps **one login, one profile and one set of ID documents** for all their units. Verifying them once covers every unit.
+- In their app a **Your units** switch at the top shows each unit with what is due on it.
+- **One rent agreement can cover all the units**: the agreement maker ticks all of them, shows the total rent with a per-unit split, adds up the deposits, lists every unit in Schedule I and every unit's furniture in Schedule II, and the agreement shows under each unit. Units owned by a different unit owner need their own agreement.
+- Moving out of one unit keeps the login working for the others; **Unlink** separates a unit again.
+
+## ID documents: take a photo or upload
+
+Adding an ID (Aadhaar, PAN, police verification and more) has two buttons for each side: **📷 Take photo** opens the camera straight away in the Android app, and **📁 Gallery / PDF** picks a photo or PDF. A preview shows before uploading. The profile photo also has **Take photo** and **Choose photo**.
+
 ## Forgot PIN / password (email recovery)
 
 Anyone can tap **Forgot PIN / password?** on the login screen, enter their mobile number and get a 6-digit code by email (valid 15 minutes, at most 3 codes an hour, 5 tries). They then set a new PIN or password and are logged in, and every other phone they were logged in on is logged out. A "your PIN was changed" email is also sent.

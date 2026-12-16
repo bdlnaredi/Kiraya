@@ -6,7 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const cron = require('node-cron');
 const QRCode = require('qrcode');
-const { db, DATA_DIR, getSettings, setSettings, PERMS, LANDLORD_PERMS, TENANT_FEATURES, tenantFeatureOn } = require('./db');
+const { db, DATA_DIR, getSettings, setSettings, PERMS, LANDLORD_PERMS, PROFILE_COLS, TENANT_FEATURES, tenantFeatureOn } = require('./db');
 const B = require('./billing');
 const { billPdf, receiptPdf, upiLink, money } = require('./pdf');
 const G = require('./gdrive');
@@ -39,18 +39,37 @@ const str = (v) => (v == null ? '' : String(v).trim());
 const date = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(v || '') ? v : null);
 const normPhone = (p) => str(p).replace(/\D/g, '').slice(-10);
 
+// ---------- same tenant, several units ----------
+/** All tenancies of the same person (by group). activeOnly = only current ones. */
+function groupIds(tenantId, activeOnly) {
+  const t = db.prepare('SELECT id, group_id FROM tenants WHERE id = ?').get(tenantId);
+  if (!t) return [];
+  if (!t.group_id) return [t.id];
+  return db.prepare(`SELECT id FROM tenants WHERE group_id = ?${activeOnly ? ' AND active = 1' : ''} ORDER BY id`).all(t.group_id).map((r) => r.id);
+}
+/** The login (users row) that belongs to this tenancy or to any other tenancy of the same person. */
+function loginOf(tenantId) {
+  const ids = groupIds(tenantId);
+  return ids.length ? db.prepare(`SELECT * FROM users WHERE role = 'tenant' AND tenant_id IN (${ids.map(() => '?').join(',')})`).get(...ids) : null;
+}
+
 // ---------- auth ----------
 function currentUser(req) {
   const tok = req.cookies.kiraya;
   if (!tok) return null;
-  const u = db.prepare(`SELECT u.id, u.role, u.name, u.phone, u.tenant_id, u.staff_id, u.landlord_id, st.perms, st.active AS staff_active, l.active AS landlord_active
+  const u = db.prepare(`SELECT u.id, u.role, u.name, u.phone, u.tenant_id, u.staff_id, u.landlord_id, st.perms, st.active AS staff_active, l.active AS landlord_active, s.tenant_id AS chosen_tid
     FROM sessions s JOIN users u ON u.id = s.user_id LEFT JOIN staff st ON st.id = u.staff_id LEFT JOIN landlords l ON l.id = u.landlord_id WHERE s.token = ?`).get(tok);
   if (!u) return null;
   if (u.role === 'staff' && !u.staff_active) return null;
   if (u.role === 'landlord' && !u.landlord_active) return null;
   u.perms = u.role === 'owner' ? [...PERMS] : u.role === 'staff' ? (u.perms || '').split(',').filter(Boolean) : u.role === 'landlord' ? [...LANDLORD_PERMS] : [];
   if (u.role === 'landlord') u.units = db.prepare('SELECT id FROM units WHERE landlord_id = ?').all(u.landlord_id).map((r) => r.id);
-  delete u.staff_active; delete u.landlord_active;
+  if (u.role === 'tenant') {
+    // A tenant renting several units sees one unit at a time and can switch
+    u.tenancies = groupIds(u.tenant_id, true);
+    if (u.chosen_tid && u.tenancies.includes(u.chosen_tid)) u.tenant_id = u.chosen_tid;
+  }
+  delete u.staff_active; delete u.landlord_active; delete u.chosen_tid;
   return u;
 }
 const auth = (role) => (req, res, next) => {
@@ -130,8 +149,7 @@ app.post('/api/login', wrap((req, res) => {
   const u = db.prepare('SELECT * FROM users WHERE phone = ?').get(normPhone(req.body.phone));
   if (!u || !bcrypt.compareSync(str(req.body.password), u.pass_hash)) throw new Error('Wrong phone number or password/PIN');
   if (u.role === 'tenant') {
-    const t = db.prepare('SELECT active FROM tenants WHERE id = ?').get(u.tenant_id);
-    if (!t || !t.active) throw new Error('This tenant account is closed');
+    if (!groupIds(u.tenant_id, true).length) throw new Error('This tenant account is closed');
   }
   if (u.role === 'staff') {
     const st = db.prepare('SELECT active FROM staff WHERE id = ?').get(u.staff_id);
@@ -167,7 +185,7 @@ function unitLabel(unitId) {
 function tenantSummary(t) {
   const L = B.tenantLedger(t.id);
   const overdue = L.bills.filter((b) => b.status === 'overdue').reduce((a, b) => a + b.balance, 0);
-  return { ...t, unit_label: unitLabel(t.unit_id), balance: L.balance, overdue: B.r2(overdue), dep: B.depositInfo(t) };
+  return { ...t, unit_label: unitLabel(t.unit_id), balance: L.balance, overdue: B.r2(overdue), dep: B.depositInfo(t), units_count: t.group_id ? db.prepare('SELECT COUNT(*) c FROM tenants WHERE group_id = ? AND active = 1').get(t.group_id).c : 1 };
 }
 function reminderFor(t) {
   const s = payeeFor(t.id); const L = B.tenantLedger(t.id);
@@ -325,12 +343,33 @@ app.get('/api/tenants/:id', can('rent', 'tenants'), wrap((req, res) => {
     moveout_deductions: db.prepare("SELECT COALESCE(SUM(x.deduction),0) s FROM inspection_items x WHERE x.inspection_id = (SELECT id FROM inspections WHERE tenant_id = ? AND kind = 'move_out' ORDER BY id DESC LIMIT 1)").get(t.id).s,
     all_payments: db.prepare('SELECT * FROM payments WHERE tenant_id = ? ORDER BY date DESC, id DESC').all(t.id),
     tickets: db.prepare('SELECT * FROM tickets WHERE tenant_id = ? ORDER BY created_at DESC').all(t.id),
-    has_login: !!db.prepare('SELECT 1 FROM users WHERE tenant_id = ?').get(t.id),
+    has_login: !!loginOf(t.id),
+    group: t.group_id ? db.prepare('SELECT id, name, unit_id, active, rent FROM tenants WHERE group_id = ? AND id <> ? ORDER BY active DESC, id').all(t.group_id, t.id).map((g) => ({ ...g, unit_label: unitLabel(g.unit_id) })) : [],
     reminder: reminderFor(t),
   });
 }));
 app.post('/api/tenants', can('tenants'), wrap((req, res) => {
   const o = cleanTenant(req.body);
+  const same = req.body.same_as ? db.prepare('SELECT * FROM tenants WHERE id = ?').get(req.body.same_as) : null;
+  if (req.body.same_as) {
+    // Another unit for an existing tenant: same person, same login, their profile copied
+    if (!same || !tenantOk(req.user, same.id)) throw new Error('Tenant not found');
+    o.name = same.name; o.phone = same.phone;
+    for (const k of [...Object.keys(PROFILE_COLS), 'email', 'id_proof', 'members']) if (!(k in o) && same[k] != null) o[k] = same[k]; // one person, one profile (incl. verification)
+    if (scoped(req.user) && !unitOk(req.user, o.unit_id)) throw new Error('Choose one of your units');
+    if (!o.unit_id) throw new Error('Choose the unit');
+    if (db.prepare('SELECT 1 FROM tenants WHERE unit_id=? AND active=1').get(o.unit_id)) throw new Error('That unit already has a tenant');
+    if (!o.rent) o.rent = db.prepare('SELECT rent FROM units WHERE id=?').get(o.unit_id)?.rent || 0;
+    o.rent_revised_on = o.agreement_start || o.move_in || B.today();
+    const gid = same.group_id || same.id;
+    const id = db.transaction(() => {
+      if (!same.group_id) db.prepare('UPDATE tenants SET group_id = ? WHERE id = ?').run(gid, same.id);
+      o.group_id = gid;
+      const keys = Object.keys(o);
+      return db.prepare(`INSERT INTO tenants (${keys.join(',')}) VALUES (${keys.map(() => '?').join(',')})`).run(...keys.map((k) => o[k])).lastInsertRowid;
+    })();
+    return res.json({ id, linked: true });
+  }
   if (!o.name || (o.phone || '').length !== 10) throw new Error('Name and 10-digit phone are required');
   if (scoped(req.user) && !unitOk(req.user, o.unit_id)) throw new Error('Choose one of your units');
   if (o.unit_id && db.prepare('SELECT 1 FROM tenants WHERE unit_id=? AND active=1').get(o.unit_id)) throw new Error('That unit already has a tenant');
@@ -351,17 +390,75 @@ app.put('/api/tenants/:id', can('tenants'), wrap((req, res) => {
   mustTenant(req, id);
   if (scoped(req.user) && 'unit_id' in o && !unitOk(req.user, o.unit_id)) throw new Error('Choose one of your units');
   if (o.unit_id && db.prepare('SELECT 1 FROM tenants WHERE unit_id=? AND active=1 AND id<>?').get(o.unit_id, id)) throw new Error('That unit already has a tenant');
-  if (o.phone && db.prepare('SELECT 1 FROM users WHERE phone = ? AND (tenant_id IS NULL OR tenant_id <> ?)').get(o.phone, id)) throw new Error('This phone number is already used by another login');
+  const grp = groupIds(id);
+  const lg = loginOf(id);
+  if (o.phone && db.prepare('SELECT 1 FROM users WHERE phone = ? AND id <> ?').get(o.phone, lg?.id ?? -1)) throw new Error('This phone number is already used by another login');
   const keys = Object.keys(o);
   if (keys.length) db.prepare(`UPDATE tenants SET ${keys.map((k) => k + ' = ?').join(', ')} WHERE id = ?`).run(...keys.map((k) => o[k]), id);
-  if (o.phone || o.name) db.prepare('UPDATE users SET phone = COALESCE(?, phone), name = COALESCE(?, name) WHERE tenant_id = ?').run(o.phone || null, o.name || null, id);
+  // the same person's other units keep the same name and phone
+  if ((o.phone || o.name) && grp.length > 1) db.prepare(`UPDATE tenants SET name = COALESCE(?, name), phone = COALESCE(?, phone) WHERE id IN (${grp.map(() => '?').join(',')})`).run(o.name || null, o.phone || null, ...grp);
+  if ((o.phone || o.name) && lg) db.prepare('UPDATE users SET phone = COALESCE(?, phone), name = COALESCE(?, name) WHERE id = ?').run(o.phone || null, o.name || null, lg.id);
+  res.json({ ok: true });
+}));
+/** The same person already has a separate tenancy (made earlier with another phone): join it to this one. */
+app.post('/api/tenants/:id/link', can('tenants'), wrap((req, res) => {
+  const id = Number(req.params.id); const other = Number(req.body.other_id);
+  mustTenant(req, id); mustTenant(req, other);
+  if (id === other) throw new Error('Choose another tenancy');
+  const a = db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
+  const b = db.prepare('SELECT * FROM tenants WHERE id = ?').get(other);
+  if (!a || !b) throw new Error('Tenant not found');
+  if (a.group_id && a.group_id === b.group_id) throw new Error('Already linked');
+  const keep = loginOf(id) || loginOf(other);
+  const drop = loginOf(other);
+  const gid = a.group_id || a.id;
+  db.transaction(() => {
+    if (!a.group_id) db.prepare('UPDATE tenants SET group_id = ? WHERE id = ?').run(gid, a.id);
+    const moving = b.group_id ? db.prepare('SELECT id FROM tenants WHERE group_id = ?').all(b.group_id).map((r) => r.id) : [b.id];
+    db.prepare(`UPDATE tenants SET group_id = ?, name = ?, phone = ? WHERE id IN (${moving.map(() => '?').join(',')})`).run(gid, a.name, a.phone, ...moving);
+    // one profile for the person: fill each detail from whichever tenancy has it, on all of them
+    const all = db.prepare('SELECT * FROM tenants WHERE group_id = ? ORDER BY id').all(gid);
+    for (const k of [...Object.keys(PROFILE_COLS), 'email']) {
+      const v = [a, ...all].map((x) => x[k]).find((x) => x != null && x !== '' && x !== 'pending' && x !== 'not_done') ?? a[k];
+      db.prepare(`UPDATE tenants SET ${k} = ? WHERE group_id = ?`).run(v ?? null, gid);
+    }
+    if (drop && keep && drop.id !== keep.id) { db.prepare('DELETE FROM users WHERE id = ?').run(drop.id); } // one login for the person
+  })();
+  res.json({ ok: true });
+}));
+/** Separate one unit from the person's other units (it will need its own phone and PIN to log in). */
+app.post('/api/tenants/:id/unlink', can('tenants'), wrap((req, res) => {
+  const id = Number(req.params.id); mustTenant(req, id);
+  const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
+  if (!t?.group_id) throw new Error('This tenancy is not linked');
+  const others = db.prepare('SELECT id FROM tenants WHERE group_id = ? AND id <> ?').all(t.group_id, id).map((r) => r.id);
+  const u = loginOf(id);
+  db.transaction(() => {
+    db.prepare('UPDATE tenants SET group_id = NULL WHERE id = ?').run(id);
+    if (u && u.tenant_id === id && others.length) db.prepare('UPDATE users SET tenant_id = ? WHERE id = ?').run(others[0], u.id); // login stays with the other units
+    if (others.length === 1) db.prepare('UPDATE tenants SET group_id = NULL WHERE id = ?').run(others[0]);
+    else if (t.group_id === id && others.length) db.prepare('UPDATE tenants SET group_id = ? WHERE group_id = ?').run(others[0], id);
+  })();
+  res.json({ ok: true, needs_login: true });
+}));
+/** Tenant app: the units this person rents, and which one they are looking at. */
+app.get('/api/me/units', auth('tenant'), (req, res) => {
+  res.json({ active: req.user.tenant_id, units: req.user.tenancies.map((id) => {
+    const t = db.prepare('SELECT id, unit_id, rent FROM tenants WHERE id = ?').get(id);
+    return { tenant_id: id, unit_label: unitLabel(t.unit_id), rent: t.rent, balance: B.tenantLedger(id).balance };
+  }) });
+});
+app.post('/api/me/unit', auth('tenant'), wrap((req, res) => {
+  const tid = Number(req.body.tenant_id);
+  if (!req.user.tenancies.includes(tid)) throw new Error('Unit not found');
+  db.prepare('UPDATE sessions SET tenant_id = ? WHERE token = ?').run(tid, req.cookies.kiraya);
   res.json({ ok: true });
 }));
 app.post('/api/tenants/:id/pin', can('tenants'), wrap((req, res) => {
   mustTenant(req, req.params.id);
   const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(req.params.id); if (!t) throw new Error('Tenant not found');
   const pin = String(crypto.randomInt(1000, 10000)); const hash = bcrypt.hashSync(pin, 10);
-  const u = db.prepare('SELECT id FROM users WHERE tenant_id = ?').get(t.id);
+  const u = loginOf(t.id);
   if (u) { db.prepare('UPDATE users SET pass_hash = ? WHERE id = ?').run(hash, u.id); db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id); }
   else db.prepare("INSERT INTO users (role, name, phone, pass_hash, tenant_id) VALUES ('tenant', ?, ?, ?, ?)").run(t.name, t.phone, hash, t.id);
   res.json({ pin });
@@ -371,8 +468,13 @@ app.post('/api/tenants/:id/moveout', can('tenants'), wrap((req, res) => {
   const b = req.body;
   db.prepare('UPDATE tenants SET active = 0, move_out = ?, deposit_refunded = ?, deposit_note = ? WHERE id = ?')
     .run(date(b.move_out) || B.today(), num(b.deposit_refunded), str(b.deposit_note), req.params.id);
-  const u = db.prepare('SELECT id FROM users WHERE tenant_id = ?').get(req.params.id);
-  if (u) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
+  const u = loginOf(req.params.id);
+  const still = groupIds(req.params.id, true);
+  if (u && still.length) {
+    // still renting another unit: the login moves there
+    if (!still.includes(u.tenant_id)) db.prepare('UPDATE users SET tenant_id = ? WHERE id = ?').run(still[0], u.id);
+    db.prepare('UPDATE sessions SET tenant_id = NULL WHERE user_id = ? AND tenant_id = ?').run(u.id, Number(req.params.id));
+  } else if (u) db.prepare('DELETE FROM sessions WHERE user_id = ?').run(u.id);
   res.json({ ok: true });
 }));
 app.delete('/api/tenants/:id', owner, wrap((req, res) => { db.prepare('DELETE FROM tenants WHERE id = ?').run(req.params.id); res.json({ ok: true }); }));

@@ -56,11 +56,13 @@ function buildClauses(d) {
   const C = [];
   const add = (title, text) => { if (text) C.push({ title, text }); };
   add('Term', `This tenancy is for a period of ${d.months} (${words(d.months)}) months commencing on ${fmtDate(d.start)} and ending on ${fmtDate(d.end)}. It may be renewed for a further period only by a fresh written agreement signed by both parties, on terms then mutually agreed.${raj ? ' If the tenant continues in possession after expiry without renewal, the tenancy shall be deemed to be from month to month on the same terms for a period not exceeding six months, as provided in Section 22-C of the Rajasthan Rent Control Act, 2001, after which it shall stand expired unless renewed in writing.' : ' Holding over after expiry without a written renewal shall not create a fresh tenancy for any fixed period.'}`);
-  add('Rent', `The Tenant shall pay a monthly rent of ${rupees(d.rent)} ${d.advance ? `in advance, on or before the ${ord(d.due_day)} day of the month preceding the month for which it is due` : `on or before the ${ord(d.due_day)} day of each month`}. Rent shall be paid by ${d.pay_modes || 'by UPI, bank transfer, cheque or cash'}${d.bank ? ` to the Owner's account: ${d.bank}` : ''}${d.upi ? `${d.bank ? ' / ' : ' to '}UPI ID ${d.upi}` : ''}. The Owner shall issue a signed or electronic receipt for every payment.${raj ? ' (Section 5, Rajasthan Rent Control Act, 2001.)' : ''}`);
+  const split = d.units_list?.length > 1 ? ` in total for all the units (${d.units_list.map((u) => `${u.label}: Rs. ${Number(u.rent).toLocaleString('en-IN')}`).join('; ')})` : '';
+  add('Rent', `The Tenant shall pay a monthly rent of ${rupees(d.rent)}${split} ${d.advance ? `in advance, on or before the ${ord(d.due_day)} day of the month preceding the month for which it is due` : `on or before the ${ord(d.due_day)} day of each month`}. Rent shall be paid by ${d.pay_modes || 'by UPI, bank transfer, cheque or cash'}${d.bank ? ` to the Owner's account: ${d.bank}` : ''}${d.upi ? `${d.bank ? ' / ' : ' to '}UPI ID ${d.upi}` : ''}. The Owner shall issue a signed or electronic receipt for every payment.${raj ? ' (Section 5, Rajasthan Rent Control Act, 2001.)' : ''}`);
   if (d.hike_pct > 0) add('Revision of rent', `The rent shall be increased by ${d.hike_pct}% after every ${d.hike_months} months of the tenancy, on the rent then payable${mta ? ', with at least three months\' written notice as required in states following the Model Tenancy Act, 2021' : ''}. No other increase shall be made during the term except by mutual written agreement.${raj ? ' The parties note that under Section 7 of the Rajasthan Rent Control Act, 2001, where the Act applies, an increase above five per cent per year is void to that extent.' : ''}`);
   add('Security deposit', d.deposit > 0 ? `The Tenant has paid / shall pay an interest-free refundable security deposit of ${rupees(d.deposit)}. The deposit shall be refunded ${raj ? 'within one month' : `within ${d.refund_days} days`} of the Tenant vacating and handing over peaceful possession, after deducting only (a) unpaid rent, (b) unpaid electricity, water, maintenance and other charges, and (c) the cost of repairing damage beyond normal wear and tear, as recorded in the joint move-out inspection. The deposit shall not be adjusted against the last months' rent without the Owner's written consent.${raj ? ' (Section 22-F, Rajasthan Rent Control Act, 2001.)' : ''}` : 'No security deposit is payable under this agreement.');
   const util = [];
-  if (d.elec === 'meter') util.push(`electricity as per the separate sub-meter at ${d.elec_rate ? `Rs. ${d.elec_rate} per unit` : 'the rate charged by the electricity supplier'}`);
+  if (d.elec === 'meter' && d.units_list?.length > 1) util.push(`electricity as per the separate sub-meter of each unit at ${d.elec_rate ? `Rs. ${d.elec_rate} per unit` : 'the rate charged by the electricity company'}`);
+  else if (d.elec === 'meter') util.push(`electricity as per the separate sub-meter at ${d.elec_rate ? `Rs. ${d.elec_rate} per unit` : 'the rate charged by the electricity supplier'}`);
   else if (d.elec === 'own') util.push('electricity directly to the electricity supplier on the separate connection in the premises');
   else if (d.elec === 'included') util.push('no separate electricity charge, electricity being included in the rent up to fair use');
   if (d.water > 0) util.push(`water charges of ${money(d.water)} per month`);
@@ -143,8 +145,26 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
   const canMake = (u, tenantId) => (u.role === 'owner' || (u.role === 'staff' && u.perms.includes('tenants')) || u.role === 'landlord') && tenantOk(u, tenantId);
   const canRead = (u, tenantId) => canMake(u, tenantId) || (u.role === 'tenant' && u.tenant_id === Number(tenantId));
 
+  /** Other current tenancies (units) of the same person; only units with the same unit owner can share an agreement. */
+  function groupOptions(t, unit) {
+    if (!t.group_id) return [];
+    return db.prepare('SELECT t.id, t.unit_id, t.rent, u.landlord_id FROM tenants t LEFT JOIN units u ON u.id = t.unit_id WHERE t.group_id = ? AND t.active = 1 ORDER BY t.id').all(t.group_id)
+      .map((g) => ({ tenant_id: g.id, label: unitLabel(g.unit_id), rent: g.rent, same_owner: (g.landlord_id || null) === (unit?.landlord_id || null) }));
+  }
+  /** Which of the person's units go into this agreement: from the form (inc_<id> ticks), else all with the same owner. */
+  function includeFrom(b, tenantId) {
+    const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
+    if (!t?.group_id) return [Number(tenantId)];
+    const unit = t.unit_id ? db.prepare('SELECT landlord_id FROM units WHERE id = ?').get(t.unit_id) : null;
+    const opts = groupOptions(t, unit).filter((o) => o.same_owner);
+    let ids;
+    if (b && Object.keys(b).some((k) => k.startsWith('inc_'))) ids = opts.filter((o) => b['inc_' + o.tenant_id] === true || b['inc_' + o.tenant_id] === 'true' || o.tenant_id === Number(tenantId)).map((o) => o.tenant_id);
+    else if (Array.isArray(b?.tenancies) && b.tenancies.length) ids = opts.filter((o) => b.tenancies.map(Number).includes(o.tenant_id) || o.tenant_id === Number(tenantId)).map((o) => o.tenant_id);
+    else ids = opts.map((o) => o.tenant_id);
+    return ids.length ? ids : [Number(tenantId)];
+  }
   /** Pre-filled details for a new agreement. */
-  function draft(tenantId) {
+  function draft(tenantId, include) {
     const s = getSettings();
     const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tenantId);
     if (!t) throw new Error('Tenant not found');
@@ -155,7 +175,18 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
     const start = t.agreement_start || t.move_in || today();
     const months = t.agreement_end ? Math.max(1, monthsBetween(start, t.agreement_end)) : 11;
     const age = t.dob ? Math.floor((Date.now() - new Date(t.dob)) / 31557600000) : '';
-    const items = unit ? db.prepare('SELECT room, name, qty, condition FROM unit_items WHERE unit_id = ? ORDER BY room, name').all(unit.id) : [];
+    let items = unit ? db.prepare('SELECT room, name, qty, condition FROM unit_items WHERE unit_id = ? ORDER BY room, name').all(unit.id) : [];
+    // several units of the same person in one agreement
+    const incl = (include && include.length ? include : [t.id]).map(Number);
+    const units = incl.map((id) => {
+      const x = db.prepare('SELECT * FROM tenants WHERE id = ?').get(id);
+      const u = x?.unit_id ? db.prepare('SELECT u.*, p.name AS pname, p.address AS paddress FROM units u JOIN properties p ON p.id = u.property_id WHERE u.id = ?').get(x.unit_id) : null;
+      return { tenant_id: id, label: u ? `${u.name}${u.floor ? ', ' + u.floor + ' floor' : ''}, ${u.pname}` : '', address: u?.paddress || '', area: Number(u?.size_sqft) || 0, furnishing: u?.furnishing || '',
+        rent: x?.rent || 0, deposit: x?.deposit || 0, water: x?.water_charge || 0, maintenance: x?.maintenance_charge || 0, metered: !!x?.elec_metered, unit_id: u?.id, uname: u?.name || '' };
+    });
+    const multi = units.length > 1;
+    if (multi) items = units.flatMap((u) => (u.unit_id ? db.prepare('SELECT room, name, qty, condition FROM unit_items WHERE unit_id = ? ORDER BY room, name').all(u.unit_id).map((i) => ({ ...i, room: `${u.uname}: ${i.room}` })) : []));
+    const sum = (k) => units.reduce((a, u) => a + (Number(u[k]) || 0), 0);
     const lateFee = s.late_fee_type === 'none' ? '' : s.late_fee_type === 'flat' ? `Rs. ${s.late_fee_amount} once` : s.late_fee_type === 'percent' ? `${s.late_fee_amount}% of the monthly rent` : `Rs. ${s.late_fee_amount} per day of delay${Number(s.late_fee_cap) ? `, up to Rs. ${s.late_fee_cap}` : ''}`;
     const lateFeeHi = s.late_fee_type === 'none' ? '' : s.late_fee_type === 'flat' ? `एक बार रु. ${s.late_fee_amount}` : s.late_fee_type === 'percent' ? `मासिक किराये का ${s.late_fee_amount}%` : `देरी के प्रत्येक दिन के लिए रु. ${s.late_fee_amount}${Number(s.late_fee_cap) ? `, अधिकतम रु. ${s.late_fee_cap}` : ''}`;
     return {
@@ -165,11 +196,14 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
       owner_is_landlord: true,
       tenant_name: t.name, tenant_relation: t.gender === 'Female' ? 'D/o' : 'S/o', tenant_father: t.father_name || '', tenant_age: age, tenant_address: t.perm_address || '', tenant_id: aadhaar, tenant_phone: t.phone,
       tenant_occupation: t.occupation || '', members: t.members || 1, family: (t.family || '').split('\n').map((x) => x.trim()).filter(Boolean).join(', '),
-      unit: unit ? `${unit.name}${unit.floor ? ', ' + unit.floor + ' floor' : ''}, ${unit.pname}` : '', address: unit?.paddress || '', area: unit?.size_sqft || '', furnishing: unit?.furnishing || '',
+      unit: multi ? units.map((u) => u.label).join(' and ') : unit ? `${unit.name}${unit.floor ? ', ' + unit.floor + ' floor' : ''}, ${unit.pname}` : '', address: unit?.paddress || '',
+      area: multi ? (units.every((u) => u.area) ? sum('area') : '') : unit?.size_sqft || '', furnishing: unit?.furnishing || '',
+      tenancies: units.map((u) => u.tenant_id), units_key: units.map((u) => u.tenant_id).join(','), units_list: multi ? units.map(({ unit_id, uname, ...u }) => u) : [],
+      group_options: groupOptions(t, unit),
       start, months, end: addMonths(start, months),
-      rent: t.rent, advance: s.rent_in_advance !== '0', due_day: t.due_day || Number(s.default_due_day) || 5,
-      hike_pct: t.hike_pct || 0, hike_months: t.hike_months || 12, deposit: t.deposit || 0, refund_days: 30,
-      elec: t.elec_metered ? 'meter' : 'own', elec_rate: t.elec_rate ?? Number(s.elec_rate || 0), water: t.water_charge || 0, maintenance: t.maintenance_charge || 0, late_fee: lateFee,
+      rent: multi ? sum('rent') : t.rent, advance: s.rent_in_advance !== '0', due_day: t.due_day || Number(s.default_due_day) || 5,
+      hike_pct: t.hike_pct || 0, hike_months: t.hike_months || 12, deposit: multi ? sum('deposit') : t.deposit || 0, refund_days: 30,
+      elec: (multi ? units.some((u) => u.metered) : t.elec_metered) ? 'meter' : 'own', elec_rate: t.elec_rate ?? Number(s.elec_rate || 0), water: multi ? sum('water') : t.water_charge || 0, maintenance: multi ? sum('maintenance') : t.maintenance_charge || 0, late_fee: lateFee,
       upi: pay.upi_id || '', bank: '', pay_modes: 'UPI, bank transfer, cheque or cash',
       notice_days: 30, lockin: 0, guest_days: 15, pets: 'ask', parking: '', business: '',
       lang: 'en', gst: unit && /shop|office|godown|hall/i.test(`${unit.kind} ${unit.name}`) ? 'tenant' : 'none', owner_gst: 'no', gst_consent: true, late_fee_en: lateFee, late_fee_hi: lateFeeHi,
@@ -178,6 +212,9 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
   }
   function normalise(b, base) {
     const d = { ...base, ...b };
+    if (b.units_key !== base.units_key) for (const k of ['unit', 'area', 'rent', 'deposit', 'water', 'maintenance', 'elec', 'items']) d[k] = base[k]; // units added/removed
+    for (const k of ['tenancies', 'units_key', 'units_list', 'group_options']) d[k] = base[k];
+    for (const k of Object.keys(d)) if (k.startsWith('inc_')) delete d[k];
     for (const k of ['rent', 'deposit', 'hike_pct', 'hike_months', 'water', 'maintenance', 'notice_days', 'lockin', 'members', 'guest_days', 'refund_days', 'elec_rate', 'due_day', 'months'])
       d[k] = num(d[k], base[k]);
     d.months = Math.max(1, Math.min(120, d.months || 11));
@@ -201,40 +238,42 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
 
   app.get('/api/tenants/:id/agreement-draft', anyUser, wrap((req, res) => {
     if (!canMake(req.user, req.params.id)) throw new Error('Tenant not found');
-    const d = draft(Number(req.params.id));
+    const d = draft(Number(req.params.id), includeFrom(null, req.params.id));
     res.json({ data: d, clauses: buildClauses(d), checks: checks(d) });
   }));
   /** Re-build clauses and checks after the form changed (clauses not yet edited by hand). */
   app.post('/api/tenants/:id/agreement-preview', anyUser, wrap((req, res) => {
     if (!canMake(req.user, req.params.id)) throw new Error('Tenant not found');
-    const d = normalise(req.body.data || {}, draft(Number(req.params.id)));
+    const d = normalise(req.body.data || {}, draft(Number(req.params.id), includeFrom(req.body.data, req.params.id)));
     res.json({ data: d, clauses: buildClauses(d), checks: checks(d) });
   }));
+  /** Tenancies (units) an agreement covers. */
+  const idsOf = (a) => [...new Set([a.tenant_id, ...String(a.tenant_ids || '').split(',').map(Number).filter(Boolean)])];
   const cleanClauses = (list, d) => {
     const c = Array.isArray(list) && list.length ? list.map((x) => ({ title: str(x.title).slice(0, 120), text: str(x.text).slice(0, 6000) })).filter((x) => x.text) : [];
     return c.length && !wrongLanguage(c, d.lang) ? c : buildClauses(d); // never save a half-English, half-Hindi agreement
   };
   const getAgr = (req, need) => {
     const a = db.prepare('SELECT * FROM agreements WHERE id = ?').get(req.params.id);
-    const ok = a && (need === 'make' ? canMake(req.user, a.tenant_id) : canRead(req.user, a.tenant_id));
+    const ok = a && idsOf(a).some((id) => (need === 'make' ? canMake(req.user, id) : canRead(req.user, id)));
     if (!ok || (req.user.role === 'tenant' && a.status !== 'final')) throw new Error('Agreement not found');
     return a;
   };
   const finalise = (a, d) => {
     db.prepare("UPDATE agreements SET status = 'final', finalised_at = datetime('now','localtime') WHERE id = ?").run(a.id);
-    if (d.update_tenant) db.prepare('UPDATE tenants SET agreement_start = ?, agreement_end = ? WHERE id = ?').run(d.start, d.end, a.tenant_id);
+    if (d.update_tenant) for (const id of idsOf(a)) db.prepare('UPDATE tenants SET agreement_start = ?, agreement_end = ? WHERE id = ?').run(d.start, d.end, id);
   };
 
   /** Save a new agreement. It stays a draft (editable) until finalised. */
   app.post('/api/tenants/:id/agreements', anyUser, wrap((req, res) => {
     const tid = Number(req.params.id);
     if (!canMake(req.user, tid)) throw new Error('Tenant not found');
-    const d = normalise(req.body.data || {}, draft(tid));
+    const d = normalise(req.body.data || {}, draft(tid, includeFrom(req.body.data, tid)));
     d.update_tenant = !!req.body.update_tenant;
     const clauses = cleanClauses(req.body.clauses, d);
-    const id = db.prepare("INSERT INTO agreements (tenant_id, data, start, end, created_by, status) VALUES (?,?,?,?,?, 'draft')")
-      .run(tid, JSON.stringify({ ...d, clauses }), d.start, d.end, req.user.role === 'owner' ? 'Owner' : req.user.name).lastInsertRowid;
-    if (req.body.finalise) finalise({ id, tenant_id: tid }, d);
+    const id = db.prepare("INSERT INTO agreements (tenant_id, data, start, end, created_by, status, tenant_ids) VALUES (?,?,?,?,?, 'draft', ?)")
+      .run(tid, JSON.stringify({ ...d, clauses }), d.start, d.end, req.user.role === 'owner' ? 'Owner' : req.user.name, d.tenancies.join(',')).lastInsertRowid;
+    if (req.body.finalise) finalise({ id, tenant_id: tid, tenant_ids: d.tenancies.join(',') }, d);
     res.json({ id, status: req.body.finalise ? 'final' : 'draft' });
   }));
   /** Open a saved agreement for editing (form details + its clauses as they were saved). */
@@ -242,7 +281,9 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
     const a = getAgr(req, 'make');
     if (a.source === 'upload') throw new Error('This agreement was uploaded as a file; it can\'t be edited here');
     const { clauses, ...d } = JSON.parse(a.data);
-    const generated = buildClauses(d);
+    const base = draft(a.tenant_id, includeFrom({ tenancies: d.tenancies }, a.tenant_id));
+    d.group_options = base.group_options;
+    const generated = buildClauses(normalise(d, base));
     res.json({ id: a.id, tenant_id: a.tenant_id, status: a.status, generated, created_by: a.created_by, created_at: a.created_at, updated_at: a.updated_at, finalised_at: a.finalised_at,
       data: d, clauses: clauses && !wrongLanguage(clauses, d.lang) ? clauses : generated, checks: checks(d) });
   }));
@@ -250,11 +291,11 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
   app.put('/api/agreements/:id', anyUser, wrap((req, res) => {
     const a = getAgr(req, 'make');
     if (a.status !== 'draft') throw new Error('This agreement is final and can no longer be changed. Make a new one instead.');
-    const d = normalise(req.body.data || {}, draft(a.tenant_id));
+    const d = normalise(req.body.data || {}, draft(a.tenant_id, includeFrom(req.body.data, a.tenant_id)));
     d.update_tenant = !!req.body.update_tenant;
     const clauses = cleanClauses(req.body.clauses, d);
-    db.prepare("UPDATE agreements SET data = ?, start = ?, end = ?, updated_at = datetime('now','localtime') WHERE id = ?").run(JSON.stringify({ ...d, clauses }), d.start, d.end, a.id);
-    if (req.body.finalise) finalise(a, d);
+    db.prepare("UPDATE agreements SET data = ?, start = ?, end = ?, tenant_ids = ?, updated_at = datetime('now','localtime') WHERE id = ?").run(JSON.stringify({ ...d, clauses }), d.start, d.end, d.tenancies.join(','), a.id);
+    if (req.body.finalise) finalise({ ...a, tenant_ids: d.tenancies.join(',') }, d);
     res.json({ id: a.id, status: req.body.finalise ? 'final' : 'draft' });
   }));
   app.post('/api/agreements/:id/finalise', anyUser, wrap((req, res) => {
@@ -267,8 +308,8 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
   app.post('/api/agreements/:id/copy', anyUser, wrap((req, res) => {
     const a = getAgr(req, 'make');
     if (a.source === 'upload') throw new Error('An uploaded agreement can\'t be copied; make a new one');
-    const id = db.prepare("INSERT INTO agreements (tenant_id, data, start, end, created_by, status) VALUES (?,?,?,?,?, 'draft')")
-      .run(a.tenant_id, a.data, a.start, a.end, req.user.role === 'owner' ? 'Owner' : req.user.name).lastInsertRowid;
+    const id = db.prepare("INSERT INTO agreements (tenant_id, data, start, end, created_by, status, tenant_ids) VALUES (?,?,?,?,?, 'draft', ?)")
+      .run(a.tenant_id, a.data, a.start, a.end, req.user.role === 'owner' ? 'Owner' : req.user.name, a.tenant_ids || '').lastInsertRowid;
     res.json({ id });
   }));
   /** Upload an agreement made outside Kiraya: one PDF, or photos of its pages (made into one PDF). */
@@ -297,9 +338,10 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
     const start = /^\d{4}-\d{2}-\d{2}$/.test(b.start) ? b.start : null;
     const end = /^\d{4}-\d{2}-\d{2}$/.test(b.end) ? b.end : null;
     const share = b.share === true || b.share === 'true';
-    const id = db.prepare("INSERT INTO agreements (tenant_id, data, start, end, created_by, status, source, file, note, finalised_at) VALUES (?, '{}', ?, ?, ?, ?, 'upload', ?, ?, datetime('now','localtime'))")
-      .run(tid, start, end, req.user.role === 'owner' ? 'Owner' : req.user.name, share ? 'final' : 'private', name, str(b.note).slice(0, 300)).lastInsertRowid;
-    if (b.update_tenant && start && end) db.prepare('UPDATE tenants SET agreement_start = ?, agreement_end = ? WHERE id = ?').run(start, end, tid);
+    const covers = includeFrom(b.tenancies ? { tenancies: b.tenancies } : null, tid); // all the person's units with the same owner, unless chosen
+    const id = db.prepare("INSERT INTO agreements (tenant_id, data, start, end, created_by, status, source, file, note, finalised_at, tenant_ids) VALUES (?, '{}', ?, ?, ?, ?, 'upload', ?, ?, datetime('now','localtime'), ?)")
+      .run(tid, start, end, req.user.role === 'owner' ? 'Owner' : req.user.name, share ? 'final' : 'private', name, str(b.note).slice(0, 300), covers.join(',')).lastInsertRowid;
+    if (b.update_tenant && start && end) for (const x of covers) db.prepare('UPDATE tenants SET agreement_start = ?, agreement_end = ? WHERE id = ?').run(start, end, x);
     res.json({ id });
   }));
   /** Show / hide an uploaded agreement for the tenant. */
@@ -312,7 +354,8 @@ function register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk }) {
   app.get('/api/tenants/:id/agreements', anyUser, wrap((req, res) => {
     if (!canRead(req.user, req.params.id)) throw new Error('Tenant not found');
     const tenant = req.user.role === 'tenant';
-    res.json(db.prepare(`SELECT id, start, end, created_by, created_at, status, finalised_at, updated_at, source, note FROM agreements WHERE tenant_id = ? ${tenant ? "AND status = 'final'" : ''} ORDER BY id DESC`).all(req.params.id));
+    res.json(db.prepare(`SELECT id, start, end, created_by, created_at, status, finalised_at, updated_at, source, note, tenant_ids FROM agreements WHERE (tenant_id = ? OR ',' || tenant_ids || ',' LIKE ?) ${tenant ? "AND status = 'final'" : ''} ORDER BY id DESC`).all(req.params.id, `%,${Number(req.params.id)},%`)
+      .map((a) => ({ ...a, units: (a.tenant_ids || '').split(',').filter(Boolean).length > 1 ? (a.tenant_ids.split(',').map((id) => unitLabel(db.prepare('SELECT unit_id FROM tenants WHERE id = ?').get(id)?.unit_id)).filter(Boolean)) : [] })));
   }));
   app.delete('/api/agreements/:id', anyUser, wrap((req, res) => {
     const a = db.prepare('SELECT tenant_id FROM agreements WHERE id = ?').get(req.params.id);
@@ -346,7 +389,7 @@ const EN = {
   whereas: (res) => `WHEREAS the Owner is the lawful owner of, and is in possession of, the premises described in Schedule I below (the "premises"), and the Tenant has requested the Owner to let the premises to the Tenant for ${res ? 'residential' : 'non-residential'} use, and the Owner has agreed to do so on the following terms and conditions.`,
   now: 'NOW THIS AGREEMENT WITNESSES AS FOLLOWS:',
   sch1: 'SCHEDULE I - DESCRIPTION OF THE PREMISES',
-  sch1text: (d) => `${d.unit || '________'}${d.address ? `, ${d.address}` : ''}${d.area ? `, having an area of about ${d.area} sq. ft.` : ''}${d.furnishing ? `, ${d.furnishing.toLowerCase()}` : ''}, together with the fittings and fixtures therein${d.parking ? `, and parking: ${d.parking}` : ''}.`,
+  sch1text: (d) => d.units_list?.length > 1 ? `The following ${d.units_list.length} units, let together under this agreement: ${d.units_list.map((u, i) => `(${i + 1}) ${u.label}${u.address ? `, ${u.address}` : ''}${u.area ? `, about ${u.area} sq. ft.` : ''}, monthly rent Rs. ${Number(u.rent).toLocaleString('en-IN')}`).join('; ')}; each together with the fittings and fixtures therein${d.parking ? `, and parking: ${d.parking}` : ''}.` : `${d.unit || '________'}${d.address ? `, ${d.address}` : ''}${d.area ? `, having an area of about ${d.area} sq. ft.` : ''}${d.furnishing ? `, ${d.furnishing.toLowerCase()}` : ''}, together with the fittings and fixtures therein${d.parking ? `, and parking: ${d.parking}` : ''}.`,
   sch2: 'SCHEDULE II - FITTINGS, FIXTURES AND FURNITURE', cols: ['No.', 'Room', 'Item', 'Qty', 'Condition'],
   witness: 'IN WITNESS WHEREOF the parties have signed this agreement on the date and at the place first written above, having read and understood its contents.',
   ownerSig: 'OWNER', tenantSig: 'TENANT', witnesses: 'WITNESSES:', addr: 'Address: ____________________',

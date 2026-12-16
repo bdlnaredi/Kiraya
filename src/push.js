@@ -69,7 +69,11 @@ const tenantUsers = (tenantIds) => {
   const all = tenantIds === 'all';
   const ids = all ? [] : [...new Set(tenantIds.filter(Boolean))];
   if (!all && !ids.length) return [];
-  return db.prepare(`SELECT u.id FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE u.role = 'tenant' AND t.active = 1 ${all ? '' : `AND t.id IN (${ids.map(() => '?').join(',')})`}`).all(...ids).map((r) => r.id);
+  if (all) return db.prepare("SELECT u.id FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE u.role = 'tenant' AND t.active = 1").all().map((r) => r.id);
+  // a person renting several units has one login, kept on one of their tenancies
+  const q = ids.map(() => '?').join(',');
+  const withGroup = db.prepare(`SELECT id FROM tenants WHERE id IN (${q}) OR (group_id IS NOT NULL AND group_id IN (SELECT group_id FROM tenants WHERE id IN (${q})))`).all(...ids, ...ids).map((r) => r.id);
+  return [...new Set(db.prepare(`SELECT u.id FROM users u WHERE u.role = 'tenant' AND u.tenant_id IN (${withGroup.map(() => '?').join(',')})`).all(...withGroup).map((r) => r.id))];
 };
 
 /** Fire-and-forget notify. to = { owner: true, perms: ['gate'], allStaff: true, tenants: [ids] | 'all', users: [ids], except: userId } */
