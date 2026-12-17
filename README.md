@@ -127,6 +127,40 @@ The server address is **never stored in this repo** and is never shown in the ap
 
 Repository secrets needed for the build: `KIRAYA_URL`, `KEYSTORE_BASE64` (the signing key, base64 encoded) and `KEYSTORE_PASSWORD`. Every update must be signed with the same key so it installs over the old version.
 
+## Notice period
+
+- Tenants tap **📦 Give notice to leave** in their Account and pick their leaving date. The owner is notified, including when it is shorter than the notice period (Settings → Notice to leave, 30 days by default).
+- The owner can also record or cancel a notice from the tenant's Details tab.
+- Under-notice tenants show on the home screen ("Leaving soon") and in Buildings & units.
+- Their unit is listed in Vacant units, and on the website, as available from the day after they leave.
+- No bills are made for months after the leaving date. The owner is reminded the day before and on the day to do the move-out inspection, take the meter reading and settle the deposit.
+
+## Your branding
+
+Settings → **Your branding**: upload your logo and pick a colour. They appear on the app (top bar, login screen, buttons and the phone's status bar), on bills, receipts and To-let brochures, and on the property website.
+
+## Self check-in for new tenants
+
+Add the tenant (name, mobile, unit, rent) and send the PIN on WhatsApp. The message asks them to check in, and **📲 Send check-in invite** on their page sends it again with a new PIN.
+
+When they log in, the app takes them through five steps:
+1. Their details.
+2. Family, parent or guardian, and emergency contact.
+3. A photo (camera or gallery).
+4. ID card front and back (camera or file).
+5. Your **house rules** to accept (written in Settings → New tenant check-in).
+
+You get a notification to verify them, and their page shows "✅ Checked in". This all happens inside the app, so your server address is never shown.
+
+## Property website (optional, off by default)
+
+Settings → **Property website** → On. Your site is at `/homes` on your Kiraya address.
+- It lists units marked "Show in listings" that are vacant, or whose tenant is leaving, with photos, rent, deposit, area, facilities and a map.
+- Visitors can **Call / WhatsApp**, **Enquire**, **Book a visit** (date and time), or **Reserve** by paying a token by UPI and entering the UTR (set the token amount in Settings).
+- Everything arrives in **More → Enquiries** with a push notification. There you can call or WhatsApp them, change the status (contacted, visit booked, visited, token paid → the unit shows **Reserved** for the hold period, became tenant, closed), and **Make tenant** with their name and mobile filled in.
+- Calls and walk-ins can be added by hand.
+- The pages are plain HTML with a sitemap, so Google can find them. Turning the website on makes your server address public.
+
 ## Electricity (sub-meters)
 
 Each bill charges the electricity of the **last full month**, so the meter reading can be on the bill before it is due:

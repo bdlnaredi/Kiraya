@@ -74,6 +74,7 @@ function generateBills(period = currentPeriod(), { onlyDueSoon = false } = {}) {
   const tx = db.transaction(() => {
     for (const t of tenants) {
       if (exists.get(t.id, period)) continue;
+      if (t.leaving_on && t.leaving_on < `${period}-01`) continue; // leaving before this month starts: no bill
       const due = dueDateFor(t, period, s);
       if (onlyDueSoon) {
         const lead = Number(s.bill_lead_days || 7);

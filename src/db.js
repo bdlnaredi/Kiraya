@@ -214,6 +214,7 @@ const PROFILE_COLS = {
   perm_address: "TEXT DEFAULT ''", occupation: "TEXT DEFAULT ''", work_address: "TEXT DEFAULT ''",
   emergency_name: "TEXT DEFAULT ''", emergency_phone: "TEXT DEFAULT ''", emergency_relation: "TEXT DEFAULT ''",
   vehicle_no: "TEXT DEFAULT ''", family: "TEXT DEFAULT ''",
+  guardian_name: "TEXT DEFAULT ''", guardian_phone: "TEXT DEFAULT ''", guardian_relation: "TEXT DEFAULT ''", // parent / local guardian (students, PGs)
   verify_status: "TEXT DEFAULT 'pending'", verify_note: "TEXT DEFAULT ''", verified_by: "TEXT DEFAULT ''", verified_at: 'TEXT',
   police_status: "TEXT DEFAULT 'not_done'", police_ref: "TEXT DEFAULT ''", police_date: 'TEXT',
 };
@@ -358,6 +359,15 @@ CREATE TABLE IF NOT EXISTS maint_logs (
 addColumn('agreements', 'status', "TEXT DEFAULT 'final'"); // draft = can still be edited; final = locked
 addColumn('agreements', 'finalised_at', 'TEXT');
 addColumn('agreements', 'updated_at', 'TEXT');
+// Self check-in in the tenant app (details, photo, ID, house rules)
+addColumn('tenants', 'checkin_at', 'TEXT');
+addColumn('tenants', 'rules_accepted_at', 'TEXT');
+addColumn('units', 'reserved_until', 'TEXT'); // token paid on the website: held until this date
+// Notice to leave
+addColumn('tenants', 'notice_on', 'TEXT');
+addColumn('tenants', 'leaving_on', 'TEXT');
+addColumn('tenants', 'notice_reason', 'TEXT');
+addColumn('tenants', 'notice_by', 'TEXT');
 // Meter reading taken before the bill it belongs to exists: kept here and put on that bill when it is made
 addColumn('tenants', 'next_reading', 'REAL');
 addColumn('tenants', 'next_reading_on', 'TEXT');
@@ -402,6 +412,7 @@ const DEFAULT_SETTINGS = {
   business_name: 'My Rentals',
   owner_name: '',
   owner_phone: '',
+  notice_days: '30', tenant_notice: '1', checkin: '1', house_rules: '', website: '0', website_tagline: '', website_about: '', website_phone: '', website_facilities: '', website_map: '', token_amount: '0', reserve_days: '7', brand_color: '', logo: '',
   owner_email: '', smtp_host: 'smtp.gmail.com', smtp_port: '465', smtp_user: '', smtp_pass: '',
   upi_id: '',
   upi_name: '',

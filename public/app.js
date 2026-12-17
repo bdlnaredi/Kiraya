@@ -150,13 +150,13 @@ function fileToDataUrl(file) {
   }
   return imageToDataUrl(file, 1800);
 }
-function imageToDataUrl(file, max = 1400) {
+function imageToDataUrl(file, max = 1400, type = 'image/jpeg') {
   return new Promise((resolve, reject) => {
     const img = new Image(); const url = URL.createObjectURL(file);
     img.onload = () => {
       const s = Math.min(1, max / Math.max(img.width, img.height));
       const c = document.createElement('canvas'); c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); resolve(c.toDataURL('image/jpeg', 0.82));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); resolve(type === 'image/png' ? c.toDataURL('image/png') : c.toDataURL('image/jpeg', 0.82));
     };
     img.onerror = () => reject(new Error('Could not read that photo')); img.src = url;
   });
@@ -176,8 +176,8 @@ const TENANT_FEATURE_LIST = [['visitors', '🚪 Visitors & gate passes', 'Allow/
 const TENANT_TABS = () => [['', '🏠', 'Home'], ['bills', '🧾', 'Bills'], tf('visitors') && ['visitors', '🚪', 'Visitors'], ...[tf('notices') || tf('polls') || tf('board') || tf('bookings') || tf('helpers') || tf('parking') || tf('vacancies') ? ['community', '🏘️', 'Community'] : ['community', '🔧', 'Repairs']], ['account', '👤', 'Account']].filter(Boolean);
 let DOTS = { pay: 0, rep: 0, gate: 0 };
 const SHARED_ROUTES = { furniture: furniturePage, inspection: inspectionPage, vacancies: vacanciesPage, unit: unitListingPage, notices: noticesPage, polls: pollsPage, board: boardPage, post: postPage, bookings: bookingsPage, helpers: helpersPage, parking: parkingPage, sos: sosPage };
-const OWNER_ROUTES = { ...SHARED_ROUTES, agreement: agreementPage, vendors: vendorsPage, maintenance: maintenancePage, owners: landlordsPage, push: pushPage, gate: gatePage, visitors: visitorLogPage, staff: staffPage, member: memberPage, backup: backupPage, '': ownerHome, tenants: tenantsPage, tenant: tenantPage, bills: billsPage, payments: paymentsPage, repairs: repairsPage, ticket: ticketPage, more: morePage, properties: propertiesPage, expenses: expensesPage, reports: reportsPage, reminders: remindersPage, settings: settingsPage };
-const TENANT_ROUTES = { ...SHARED_ROUTES, community: communityHub, visitors: myVisitors, '': myHome, bills: myBills, repairs: myRepairs, ticket: ticketPage, account: myAccount };
+const OWNER_ROUTES = { ...SHARED_ROUTES, enquiries: enquiriesPage, agreement: agreementPage, vendors: vendorsPage, maintenance: maintenancePage, owners: landlordsPage, push: pushPage, gate: gatePage, visitors: visitorLogPage, staff: staffPage, member: memberPage, backup: backupPage, '': ownerHome, tenants: tenantsPage, tenant: tenantPage, bills: billsPage, payments: paymentsPage, repairs: repairsPage, ticket: ticketPage, more: morePage, properties: propertiesPage, expenses: expensesPage, reports: reportsPage, reminders: remindersPage, settings: settingsPage };
+const TENANT_ROUTES = { ...SHARED_ROUTES, community: communityHub, visitors: myVisitors, '': myHome, bills: myBills, repairs: myRepairs, ticket: ticketPage, account: myAccount, checkin: checkinPage };
 
 async function route() {
   closeModal();
@@ -193,7 +193,7 @@ async function route() {
   const fn = routes[name] || routes[''];
   setTabs(owner ? OWNER_TABS(DOTS) : TENANT_TABS(), routes[name] ? (['tenant'].includes(name) ? 'tenants' : name === 'ticket' ? 'repairs' : name) : '');
   if (!owner && (Object.keys(SHARED_ROUTES).includes(name) || name === 'repairs' || name === 'ticket')) setTabs(TENANT_TABS(), 'community');
-  if (owner && ['properties', 'expenses', 'reports', 'reminders', 'settings', 'backup', 'staff', 'member', 'visitors', 'push', 'owners', 'vendors', 'maintenance', ...Object.keys(SHARED_ROUTES)].includes(name) || (name === 'gate' && isOwner())) setTabs(OWNER_TABS(DOTS), 'more');
+  if (owner && ['properties', 'expenses', 'reports', 'reminders', 'settings', 'backup', 'staff', 'member', 'visitors', 'push', 'owners', 'vendors', 'maintenance', 'enquiries', ...Object.keys(SHARED_ROUTES)].includes(name) || (name === 'gate' && isOwner())) setTabs(OWNER_TABS(DOTS), 'more');
   try { await fn(argFull); } catch (e) { if (e.message !== 'Please log in') view(`<div class="empty">${esc(e.message)}</div>`); }
 }
 window.addEventListener('hashchange', route);
@@ -201,13 +201,29 @@ window.addEventListener('hashchange', route);
 async function boot() {
   const s = await api('/api/status');
   STATE.user = s.user; STATE.recoveryEmail = s.recovery_email; STATE.setup = s.setup_needed; STATE.business = s.business_name; STATE.app_link = s.app_link; STATE.tenant_features = s.tenant_features || []; STATE.advance = s.rent_in_advance; STATE.dueDay = s.default_due_day;
+  STATE.logo = s.logo; applyBrand(s.brand_color, s.logo); STATE.checkinOn = s.checkin;
   route();
 }
 
 // ---------- auth pages ----------
+/** Your colour and logo (Settings → Branding). */
+function mixHex(hex, other, t) { const a = hex.match(/\w\w/g).map((x) => parseInt(x, 16)); const b = other.match(/\w\w/g).map((x) => parseInt(x, 16)); return '#' + a.map((v, i) => Math.round(v + (b[i] - v) * t).toString(16).padStart(2, '0')).join(''); }
+function applyBrand(color, logo) {
+  const r = document.documentElement.style;
+  const dark = matchMedia('(prefers-color-scheme: dark)').matches;
+  if (/^#[0-9a-f]{6}$/i.test(color || '')) {
+    r.setProperty('--brand', dark ? mixHex(color, '#ffffff', 0.35) : color);
+    r.setProperty('--brand-2', dark ? mixHex(color, '#121614', 0.8) : mixHex(color, '#ffffff', 0.88));
+    document.querySelector('meta[name=theme-color]')?.setAttribute('content', color);
+    try { window.KirayaApp?.setBarColor?.(color); } catch { /* old app */ }
+  } else { r.removeProperty('--brand'); r.removeProperty('--brand-2'); }
+  let img = $('#brandlogo');
+  if (logo) { if (!img) { img = document.createElement('img'); img.id = 'brandlogo'; img.alt = ''; img.style.cssText = 'height:30px;width:30px;object-fit:contain;border-radius:7px;background:#fff;padding:2px;margin-right:8px;flex:none'; $('#title').before(img); } img.src = '/brand/logo?v=' + encodeURIComponent(logo); }
+  else if (img) img.remove();
+}
 function loginPage() {
   setTop(STATE.business || 'Kiraya');
-  view(`<div class="auth card"><img class="logo" src="/icon.svg" alt=""><h2>${esc(STATE.business || 'Kiraya')}</h2><p class="sub">Owners and tenants log in here</p>
+  view(`<div class="auth card"><img class="logo" src="${STATE.logo ? '/brand/logo?v=' + encodeURIComponent(STATE.logo) : '/icon.svg'}" alt="" style="object-fit:contain"><h2>${esc(STATE.business || 'Kiraya')}</h2><p class="sub">Owners and tenants log in here</p>
     <form id="lf">${fieldHtml({ name: 'phone', label: 'Mobile number', type: 'tel', req: true }, {})}${fieldHtml({ name: 'password', label: 'Password or PIN', type: 'password', req: true }, {})}
     <button class="btn primary block">Log in</button><p style="text-align:center;margin:12px 0 0"><a href="#" id="forgot">Forgot PIN / password?</a></p><p class="hint" style="text-align:center;margin-top:8px">Tenant? Ask your owner for your 4-digit PIN.</p></form><div style="display:flex;justify-content:center;margin-top:12px">${langSwitch()}</div></div>`);
   $('#forgot').onclick = (e) => { e.preventDefault(); forgotPage($('#lf [name=phone]').value); };
@@ -299,6 +315,7 @@ async function ownerHome() {
     ${d.sos ? `<a href="#sos" class="card" style="display:block;background:var(--red);color:#fff;border:0;text-decoration:none"><h2 style="color:#fff;margin:0">🚨 ${d.sos} SOS alert${d.sos > 1 ? 's' : ''} open — tap</h2></a>` : ''}
     ${d.bookings_pending ? `<div class="card"><h2>📅 ${d.bookings_pending} booking request${d.bookings_pending > 1 ? 's' : ''} <a class="btn small primary" href="#bookings">Review</a></h2></div>` : ''}
     ${d.push_configured === false ? `<div class="card"><h2>Phone notifications are off</h2><div class="hint" style="margin-top:-4px">Gate alerts, SOS and payments can reach phones even when the app is closed.</div><a class="btn small" href="#push" style="margin-top:8px">Set up</a></div>` : ''}
+    ${enquiryCard(d)}${noticeCard(d)}
     ${maintCard(d)}
     ${gateCard(d)}
     ${verifyCard(d)}
@@ -320,6 +337,14 @@ function gateCard(d) {
   return `<div class="card"><h2>Gate today <a class="btn small ${STATE.user.role === 'staff' ? 'primary' : ''}" href="#gate">Open gate</a></h2><div class="row" style="gap:16px;font-size:15px">
     <span><b>${v.today}</b> visitors</span><span><b>${v.inside}</b> inside now</span>${v.waiting ? `<span class="red"><b>${v.waiting}</b> waiting for OK</span>` : ''}</div>
     <div class="actions"><a class="btn small" href="#visitors">Visitor log & passes</a></div></div>`;
+}
+function enquiryCard(d) {
+  if (!d.enquiries_new) return '';
+  return `<div class="card"><h2>🏠 ${d.enquiries_new} new enquir${d.enquiries_new > 1 ? 'ies' : 'y'}</h2><p class="hint" style="margin-top:-4px">People asking about your vacant places</p><a class="btn primary" href="#enquiries">Open</a></div>`;
+}
+function noticeCard(d) {
+  if (!d.under_notice?.length) return '';
+  return `<div class="card"><h2>📦 Leaving soon</h2><ul class="list">${d.under_notice.map((t) => `<li class="tap" onclick="go('tenant/${t.id}')"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}${t.notice_by === 'tenant' ? ' · gave notice in app' : ''}</div></div><div style="font-size:13px;text-align:right">${t.leaving_on <= todayStr() ? '<b class="red">Today</b>' : niceDate(t.leaving_on)}</div></li>`).join('')}</ul></div>`;
 }
 function verifyCard(d) {
   if (!d.verify_pending?.length) return '';
@@ -351,6 +376,7 @@ function staffHome(d) {
     ${d.pending_payments.length ? `<div class="card"><h2>UPI payments to check</h2><a class="btn" href="#payments">${d.pending_payments.length} waiting</a></div>` : ''}
     <div class="card"><h2>Overdue</h2>${d.overdue.length ? `<ul class="list">${d.overdue.map((t) => `<li class="tap" onclick="go('tenant/${t.id}')"><div class="main"><div class="t">${esc(t.name)}</div><div class="s">${esc(t.unit_label)}</div></div><div class="amt red">${rs(t.overdue)}</div></li>`).join('')}</ul>` : '<div class="muted">Nobody is overdue</div>'}</div>` : ''}
     ${can('repairs') ? `<div class="card"><h2>Open repair requests</h2>${d.open_tickets.length ? `<ul class="list">${d.open_tickets.map((k) => `<li class="tap" onclick="go('ticket/${k.id}')"><div class="main"><div class="t">${esc(k.title)}</div><div class="s">${esc(k.tenant_name || '')} · ${esc(k.unit_label)}</div></div>${pill(k.priority === 'normal' ? k.status : k.priority)}</li>`).join('')}</ul>` : '<div class="muted">No open requests</div>'}</div>` : ''}
+    ${enquiryCard(d)}${noticeCard(d)}
     ${maintCard(d)}
     ${gateCard(d)}
     ${verifyCard(d)}
@@ -378,12 +404,13 @@ async function tenantsPage() {
   await draw();
 }
 
+let TENANT_PREFILL = null; // from an enquiry: name and mobile
 async function tenantForm(t, unitId, sameAs) {
   const props = await api('/api/properties');
   const units = [['', '— No unit —']];
   for (const p of props) for (const u of p.units) if (!u.merged_into && (!u.tenant_id || (t && u.tenant_id === t.id))) units.push([u.id, `${p.name} – ${u.combined ? '🔗 ' : ''}${u.name} (${rs(u.rent)})`]);
   if (units.length === 1 && !t) toast('Tip: add your building and units first (More → Properties)');
-  const v = t ? { ...t } : { unit_id: unitId || '', move_in: todayStr(), agreement_start: todayStr(), due_day: '', hike_pct: 0, hike_months: 11, elec_metered: true, members: 1, hike_note: '' };
+  const v = t ? { ...t } : { ...(TENANT_PREFILL || {}), unit_id: unitId || TENANT_PREFILL?.unit_id || '', move_in: todayStr(), agreement_start: todayStr(), due_day: '', hike_pct: 0, hike_months: 11, elec_metered: true, members: 1, hike_note: '' };
   if (!t && unitId) { for (const p of props) for (const u of p.units) if (u.id === unitId) { v.rent = u.rent; v.deposit = u.deposit; } }
   if (sameAs) { units.shift(); if (!units.length) return toast('No vacant unit. Add a unit first (More → Buildings & units).', true); v.unit_id = units[0][0]; v.due_day = sameAs.due_day || ''; v.elec_rate = sameAs.elec_rate ?? ''; }
   const s = formModal({
@@ -421,7 +448,8 @@ function showPin(id, name, phone, pin, isNew) { showLogin(name, phone, pin, isNe
 function showLogin(name, phone, pin, kind, done) {
   const link = STATE.app_link || '';
   const what = kind === 'staff' ? `you can now log in to ${STATE.business} on the Kiraya app.` : kind === 'landlord' ? `you can now manage your units at ${STATE.business} — tenants, rent and repairs — on the Kiraya app.` : 'you can now see your rent bills, pay by UPI and raise repair requests in the Kiraya app.';
-  const text = `Namaste ${name}, ${what}${link ? `\nDownload the app: ${link}` : ''}\nLogin mobile: ${phone}\nPIN: ${pin}`;
+  const checkin = kind.startsWith('tenant') && STATE.checkinOn !== false ? '\nAfter logging in, please complete your check-in: your details, photo and ID card (about 2 minutes).' : '';
+  const text = `Namaste ${name}, ${what}${link ? `\nDownload the app: ${link}` : ''}\nLogin mobile: ${phone}\nPIN: ${pin}${checkin}`;
   const s = openModal(`<h3>${kind === 'tenant-new' ? 'Tenant added' : 'Login PIN ready'}</h3><p>${esc(name)} logs in with mobile <b>${esc(phone)}</b> and PIN</p>
     <p style="font-size:36px;font-weight:800;letter-spacing:6px;text-align:center;margin:6px 0">${esc(pin)}</p><p class="hint">Note it down — it won't be shown again. You can make a new PIN anytime.</p>
     <div class="actions"><a class="btn wa" target="_blank" href="https://wa.me/91${esc(String(phone).replace(/\D/g, '').slice(-10))}?text=${encodeURIComponent(text)}">Send on WhatsApp</a><button class="btn" id="cp">Share</button><button class="btn primary" id="ok" style="flex:1">Done</button></div>`);
@@ -438,7 +466,9 @@ async function tenantPage(arg) {
   view(`
     <div class="stats"><div class="stat hero">${t.photo ? `<img src="/uploads/${esc(t.photo)}" alt="" style="float:right;width:56px;height:56px;border-radius:50%;object-fit:cover;border:2px solid rgba(255,255,255,.5)">` : ''}<div class="k">${L.balance >= 0 ? 'Amount due' : 'Advance paid'} · ${esc(t.unit_label || 'No unit')}${t.verify_status === 'verified' ? ' · ✓ verified' : ''}</div><div class="v">${rs(Math.abs(L.balance))}</div>
       ${t.dep.to_collect > 0 ? `<div class="k" style="margin-top:4px">Security deposit still to collect: <b style="color:#fff">${rs(t.dep.to_collect)}</b> (of ${rs(t.dep.agreed)})</div>` : t.dep.agreed ? `<div class="k" style="margin-top:4px">Deposit held: ${rs(t.dep.held)}</div>` : ''}
-      ${t.active ? '' : `<div class="hint" style="color:#fff">Moved out ${niceDate(t.move_out)}</div>`}</div></div>
+      ${t.active ? '' : `<div class="hint" style="color:#fff">Moved out ${niceDate(t.move_out)}</div>`}
+      ${t.active ? `<div class="k" style="margin-top:4px">${t.checkin_at ? `✅ Checked in ${niceDate(t.checkin_at.slice(0, 10))}${t.rules_accepted_at ? ' · accepted house rules' : ''}` : '⏳ Self check-in not done yet'}</div>` : ''}
+      ${t.active && t.leaving_on ? `<div class="k" style="margin-top:6px;color:#fff">📦 <b>Leaving on ${niceDate(t.leaving_on)}</b> · notice given ${niceDate(t.notice_on)}${t.notice_by === 'tenant' ? ' in the app' : ''}${t.notice_reason ? ` · ${esc(t.notice_reason)}` : ''}</div>` : ''}</div></div>
     <div class="actions" style="margin:-2px 0 14px">
       ${can('rent') ? `<button class="btn primary" id="pay">Record payment</button>${t.active && t.dep.to_collect > 0 ? '<button class="btn" id="depr">Receive deposit</button>' : ''}<button class="btn" id="chg">+ Charge</button>
       <a class="btn wa" target="_blank" href="${esc(t.reminder.whatsapp)}">WhatsApp</a><a class="btn" href="${esc(t.reminder.sms)}">SMS</a>` : ''}<a class="btn" href="tel:+91${esc(ph)}">Call</a>
@@ -468,7 +498,7 @@ async function tenantPage(arg) {
       ${depRows(t.dep)}${t.deposit_note ? `<dt>Deposit note</dt><dd>${esc(t.deposit_note)}</dd>` : ''}
       <dt>Agreement</dt><dd>${niceDate(t.agreement_start) || '—'} → ${niceDate(t.agreement_end) || '—'}</dd>${t.notes ? `<dt>Notes</dt><dd>${esc(t.notes)}</dd>` : ''}</dl>
       ${can('tenants') ? `<div class="actions"><button class="btn" id="edit">Edit</button><button class="btn" id="pin">${t.has_login ? 'New login PIN' : 'Give login'}</button>
-      ${t.active ? '<button class="btn danger" id="mo">Move out</button>' : isOwner() ? '<button class="btn danger" id="delt">Delete for ever</button>' : ''}</div>` : ''}</div>
+      ${t.active ? `${t.checkin_at ? '' : '<button class="btn" id="ckin">📲 Send check-in invite</button>'}${t.leaving_on ? '<button class="btn" id="ncan">Cancel notice</button>' : '<button class="btn" id="nrec">📦 Record notice to leave</button>'}<button class="btn danger" id="mo">Move out</button>` : isOwner() ? '<button class="btn danger" id="delt">Delete for ever</button>' : ''}</div>` : ''}</div>
       ${can('tenants') && t.active ? `<div class="card"><h2>Units rented by ${esc(t.name)}</h2>
         <ul class="list"><li><div class="main"><div class="t">${esc(t.unit_label || 'No unit')} <span class="hint">(this one)</span></div><div class="s">Rent ${rs(t.rent)}</div></div></li>
         ${t.group.map((g) => `<li><div class="main tap" onclick="go('tenant/${g.id}')"><div class="t">${esc(g.unit_label || 'No unit')} ${g.active ? '' : pill('moved out')}</div><div class="s">Rent ${rs(g.rent)}</div></div>${g.active ? `<button class="btn small" data-unl="${g.id}">Unlink</button>` : ''}</li>`).join('')}</ul>
@@ -485,6 +515,12 @@ async function tenantPage(arg) {
     $$('[data-del]').forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this payment entry?', 'Delete')) { await api('/api/payments/' + b.dataset.del, { method: 'DELETE' }); route(); } }));
     $('#edit') && ($('#edit').onclick = () => tenantForm(t));
     $('#addu') && ($('#addu').onclick = () => tenantForm(null, null, t));
+    $('#nrec') && ($('#nrec').onclick = () => noticeForm(t.id, t.name, false));
+    $('#ckin') && ($('#ckin').onclick = async () => {
+      if (!(await confirmBox(`Send ${t.name} a check-in invite on WhatsApp? It contains the app link, their login and a NEW PIN (their old PIN stops working).`, 'Make invite'))) return;
+      const r = await api(`/api/tenants/${t.id}/pin`, { method: 'POST' }); showLogin(t.name, t.phone, r.pin, 'tenant-checkin', () => route());
+    });
+    $('#ncan') && ($('#ncan').onclick = async () => { if (await confirmBox(`Cancel ${t.name}'s notice? They stay on as a tenant.`, 'Cancel notice')) { await api(`/api/tenants/${t.id}/notice`, { method: 'DELETE' }).catch(fail); toast('Notice cancelled'); route(); } });
     $$('[data-unl]').forEach((b) => (b.onclick = async () => { if (await confirmBox('Unlink this unit? It becomes a separate tenancy without a login: give it its own mobile number (Edit) and then a PIN if needed.', 'Unlink')) { await api(`/api/tenants/${b.dataset.unl}/unlink`, { method: 'POST' }).catch(fail); route(); } }));
     $('#lnk') && ($('#lnk').onclick = async () => {
       const list = (await api('/api/tenants')).filter((x) => x.id !== t.id && !(t.group_id && x.group_id === t.group_id));
@@ -494,7 +530,7 @@ async function tenantPage(arg) {
         onSubmit: async (d) => { await api(`/api/tenants/${t.id}/link`, { body: d }); closeModal(); toast('Linked'); route(); } });
     });
     $('#pin') && ($('#pin').onclick = async () => { const r = await api(`/api/tenants/${t.id}/pin`, { method: 'POST' }); showPin(t.id, t.name, t.phone, r.pin); });
-    $('#mo') && ($('#mo').onclick = () => formModal({ title: `Move out ${t.name}`, submit: 'Move out', values: { move_out: todayStr(), deposit_refunded: Math.max(0, t.dep.held - Math.max(0, L.balance) - (t.moveout_deductions || 0)), deposit_note: t.moveout_deductions ? `Damage deductions as per move-out inspection: ${rs(t.moveout_deductions)}` : '' },
+    $('#mo') && ($('#mo').onclick = () => formModal({ title: `Move out ${t.name}`, submit: 'Move out', values: { move_out: t.leaving_on && t.leaving_on <= todayStr() ? t.leaving_on : todayStr(), deposit_refunded: Math.max(0, t.dep.held - Math.max(0, L.balance) - (t.moveout_deductions || 0)), deposit_note: t.moveout_deductions ? `Damage deductions as per move-out inspection: ${rs(t.moveout_deductions)}` : '' },
       extra: `<p class="hint">Rent dues right now: ${rs(L.balance)}. Deposit held: ${rs(t.dep.held)}${t.dep.to_collect ? ` (${rs(t.dep.to_collect)} of the deposit was never paid)` : ''}. ${t.moveout_deductions ? ` Move-out inspection deductions: ${rs(t.moveout_deductions)}.` : ' Tip: do the move-out inspection first (Inspections tab) to record damage with photos.'} Suggested refund = deposit held minus dues${t.moveout_deductions ? ' minus deductions' : ''}.</p>`,
       fields: [{ name: 'move_out', label: 'Move-out date', type: 'date' }, { name: 'deposit_refunded', label: 'Deposit refunded ₹', type: 'number' }, { name: 'deposit_note', label: 'Deductions / note', type: 'textarea', ph: 'e.g. ₹1,500 kept for painting' }],
       onSubmit: async (d) => { await api(`/api/tenants/${t.id}/moveout`, { body: d }); closeModal(); toast('Moved out — unit is now vacant'); route(); } }));
@@ -667,6 +703,7 @@ function morePage() {
   setTop('More');
   view(`<div class="card" style="padding:4px 14px"><ul class="list">
     ${[isOwner() && ['properties', '🏢', 'Buildings & units', 'Add rooms, flats, shops'], isOwner() && ['owners', '🔑', 'Unit owners', 'Other owners of flats/shops — their own login & UPI'], can('tenants', 'rent') && ['vacancies', '📸', 'Vacant units & photos', 'Photos, details, To-let brochure to share'],
+      can('tenants') && !isLandlord() && ['enquiries', '🏠', 'Enquiries & visits', 'From your property website, calls and walk-ins'],
       (isOwner() || can('repairs')) && ['maintenance', '🗓️', 'Maintenance calendar', 'Tank cleaning, servicing, renewals — with reminders'], (isOwner() || can('repairs', 'tenants') || isLandlord()) && ['vendors', '🧰', 'Vendors', 'Plumber, electrician, painter… and their jobs'], can('salary') && ['staff', '🧑‍🔧', 'Staff & salaries', 'Guards, sweepers, manager — logins and pay'],
       can('expenses', 'salary') && ['expenses', '🧰', 'Expenses', can('expenses') ? 'Repairs, tax, bills you pay' : 'Salaries paid'], (isOwner() || isLandlord()) && ['reports', '📊', 'Reports', 'Month-wise income vs spend'],
       can('gate') && ['gate', '🛡️', 'Gate', 'Log visitors & deliveries, check passes'], can('gate') && ['visitors', '🚪', 'Visitor log & passes', 'Who came, when, and passes issued'],
@@ -696,7 +733,7 @@ async function propertiesPage() {
   view(`${props.map((p) => `<div class="card"><h2>${esc(p.name)} <span><button class="btn small" data-ep="${p.id}">Edit</button>${isOwner() && canCombine(p) ? ` <button class="btn small" data-cmb="${p.id}">🔗 Combine</button>` : ''} <button class="btn small primary" data-au="${p.id}">+ Unit</button></span></h2>
     ${p.address ? `<div class="hint" style="margin:-6px 0 8px">${esc(p.address)}</div>` : ''}<ul class="list">${p.units.filter((u) => !u.merged_into).map((u) => `<li style="flex-wrap:wrap"><div class="main"><div class="t" style="white-space:normal">${u.combined ? '🔗 ' : ''}${esc(u.name)}</div>
     ${u.combined ? `<div class="s" style="white-space:normal">Combined unit, made of: ${u.parts.map((x) => esc(x.name)).join(' + ')}${u.size_sqft ? ` · ${u.size_sqft} sq ft` : ''}</div>` : ''}
-    <div class="s">Rent ${rs(u.rent)} · Deposit ${rs(u.deposit)} · ${u.tenant_name ? esc(u.tenant_name) : '<span class="green">Vacant</span>'} · 🔑 ${u.landlord_name ? esc(u.landlord_name) : 'You'}</div></div><a class="btn small" href="#furniture/${u.id}">🪑</a><button class="btn small" data-eu="${u.id}">Edit</button>${u.combined && !u.tenant_id && isOwner() ? `<button class="btn small" data-split="${u.id}">Split</button>` : ''}</li>`).join('') || '<li class="muted">No units yet</li>'}</ul></div>`).join('') ||
+    <div class="s">Rent ${rs(u.rent)} · Deposit ${rs(u.deposit)} · ${u.tenant_name ? esc(u.tenant_name) + (u.leaving_on ? ` <span class="pill due">leaving ${niceDate(u.leaving_on)}</span>` : '') : '<span class="green">Vacant</span>'} · 🔑 ${u.landlord_name ? esc(u.landlord_name) : 'You'}</div></div><a class="btn small" href="#furniture/${u.id}">🪑</a><button class="btn small" data-eu="${u.id}">Edit</button>${u.combined && !u.tenant_id && isOwner() ? `<button class="btn small" data-split="${u.id}">Split</button>` : ''}</li>`).join('') || '<li class="muted">No units yet</li>'}</ul></div>`).join('') ||
     '<div class="empty">Add your first building — a house, PG, market or complex.</div>'}<button class="btn primary fab" id="ap">+ Building</button>`);
   const findU = (id) => { for (const p of props) for (const u of p.units) if (u.id === id) return u; };
   $$('[data-cmb]').forEach((b) => (b.onclick = () => {
@@ -811,6 +848,13 @@ async function settingsPage() {
       { name: 'late_fee_cap', label: 'Maximum late fee ₹ (0 = no limit)', type: 'number', full: true }] },
     { legend: 'Show to tenants', fields: [...TENANT_FEATURE_LIST.map(([f, l, h]) => ({ name: 'tf_' + f, label: l, type: 'checkbox', hint: h }))] },
     { legend: 'Gate & visitors', fields: [{ name: 'visitor_approval', label: 'Tenant must OK before the guard lets in…', type: 'select', options: [['guests', 'Guests, service & others (deliveries and cabs go straight in)'], ['all', 'Everyone, including deliveries and cabs'], ['none', 'Nobody — guard decides']] }] },
+    { legend: 'Property website', fields: [{ name: 'website', label: 'Public website of your vacant places', type: 'select', options: [['0', 'Off'], ['1', 'On — anyone with the link (and Google) can see it']] },
+      { name: 'website_tagline', label: 'Short line under your name', ph: 'e.g. Rooms, flats & shops in Ajeetgarh' }, { name: 'website_about', label: 'About (shown at the top)', type: 'textarea' },
+      { name: 'website_facilities', label: 'Building facilities', ph: 'e.g. 24h water, power backup, CCTV, parking, lift' }, { name: 'website_phone', label: 'Phone shown on the website', type: 'tel', hint: 'Blank = owner phone' },
+      { name: 'website_map', label: 'Google Maps link (optional)' }, { name: 'token_amount', label: 'Token to reserve ₹ (0 = no reserve button)', type: 'number' }, { name: 'reserve_days', label: 'Hold a reserved place for (days)', type: 'number', step: 1 }] },
+    { legend: 'New tenant check-in', fields: [{ name: 'checkin', label: 'Ask new tenants to check in themselves in the app', type: 'select', options: [['1', 'Yes'], ['0', 'No']] },
+      { name: 'house_rules', label: 'House rules (tenants accept these at check-in)', type: 'textarea', ph: 'e.g.\nGate closes at 11 pm.\nNo loud music after 10 pm.\nVisitors must sign in at the gate.\nKeep the stairs and parking clear.' }] },
+    { legend: 'Notice to leave', cols: true, fields: [{ name: 'notice_days', label: 'Notice period (days)', type: 'number', step: 1 }, { name: 'tenant_notice', label: 'Tenants can give notice in their app', type: 'select', options: [['1', 'Yes'], ['0', 'No']] }] },
     { legend: 'Rent agreements', cols: true, fields: [{ name: 'agreement_law', label: 'State law', type: 'select', full: true, options: [['rajasthan', 'Rajasthan (Rent Control Act 2001)'], ['mta', 'State with Model Tenancy Act'], ['general', 'Other state (general)']] }, { name: 'agreement_city', label: 'City / town (place of signing, courts)', full: true }] },
     { legend: 'Email — forgotten PIN / password', fields: [{ name: 'owner_email', label: 'Your email (owner)', type: 'email', hint: 'Your password reset code comes here' },
       { name: 'smtp_user', label: 'Send emails from (Gmail address)', type: 'email', ph: 'yourname@gmail.com' },
@@ -818,6 +862,20 @@ async function settingsPage() {
       { name: 'smtp_host', label: 'SMTP server (Gmail: smtp.gmail.com)' }, { name: 'smtp_port', label: 'SMTP port (Gmail: 465)', type: 'number', step: 1 }] },
     { legend: 'App & receipts', fields: [{ name: 'app_link', label: 'Kiraya Android app download link', hint: 'Sent to new tenants with their PIN' }, { name: 'receipt_footer', label: 'Footer on bills & receipts' }] },
   ].map((f) => fieldHtml(f, s)).join('')}<button class="btn primary block">Save settings</button></form></div>`);
+  const wsf = $$('#stf fieldset').find((f) => f.querySelector('legend')?.textContent === 'Property website');
+  wsf?.querySelector('legend').insertAdjacentHTML('afterend', `<p class="hint" style="margin-top:0">Shows units marked “Show in listings” (More → Vacant units & photos) that are vacant or whose tenant is leaving, with photos, rent and facilities. Visitors can enquire, book a visit, or pay a token by UPI to reserve; you get them in More → Enquiries. <b>Note:</b> the website link shows your server address to the public.</p>${s.website === '1' ? '<div class="actions" style="margin-top:0"><a class="btn small" href="/homes" target="_blank">Open website</a><button type="button" class="btn small" id="wsshare">Share link</button></div>' : ''}`);
+  $('#wsshare') && ($('#wsshare').onclick = () => share(`${STATE.business || 'Our'} places for rent: ${location.origin}/homes`));
+  // Branding: logo + colour (above the other settings)
+  $('#stf').insertAdjacentHTML('afterbegin', `<fieldset><legend>Your branding</legend><p class="hint" style="margin-top:0">Your logo and colour on the app, bills, receipts, To-let brochures and the property website.</p>
+    <div style="display:flex;gap:12px;align-items:center"><img id="lgprev" src="${s.logo ? '/brand/logo?v=' + encodeURIComponent(s.logo) : '/icon.svg'}" alt="" style="width:64px;height:64px;object-fit:contain;border:1px solid var(--line);border-radius:12px;background:#fff">
+      <div class="actions" style="margin:0;flex-wrap:wrap"><label class="btn small" style="cursor:pointer">Upload logo<input type="file" accept="image/png,image/jpeg" id="lgfile" hidden></label>${s.logo ? '<button type="button" class="btn small" id="lgdel">Remove</button>' : ''}</div></div>
+    <div class="f" style="margin-top:12px"><label>Colour</label><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${['#0f5c4d', '#1f5fa8', '#7b2d8e', '#b3261e', '#c25e00', '#8a6d00', '#2f3e46', '#d81b60'].map((c) => `<button type="button" data-col="${c}" title="${c}" style="width:34px;height:34px;border-radius:50%;border:3px solid ${c === (s.brand_color || '#0f5c4d') ? 'var(--ink)' : 'transparent'};background:${c};cursor:pointer"></button>`).join('')}
+      <input type="color" name="brand_color" value="${esc(s.brand_color || '#0f5c4d')}" style="width:44px;height:36px;padding:0;border:0;background:none"></div><div class="hint">Use a darker colour: white text sits on it.</div></div></fieldset>`);
+  const colIn = $('#stf [name=brand_color]');
+  $$('[data-col]').forEach((b) => (b.onclick = () => { colIn.value = b.dataset.col; colIn.dispatchEvent(new Event('input')); }));
+  colIn.oninput = () => { applyBrand(colIn.value, s.logo); $$('[data-col]').forEach((b) => (b.style.borderColor = b.dataset.col === colIn.value ? 'var(--ink)' : 'transparent')); };
+  $('#lgfile').onchange = async (e) => { const f = e.target.files[0]; if (!f) return; try { const r = await api('/api/settings/logo', { body: { logo: await imageToDataUrl(f, 512, 'image/png') } }); s.logo = r.logo; STATE.logo = r.logo; $('#lgprev').src = '/brand/logo?v=' + r.logo; applyBrand(colIn.value, r.logo); toast('Logo saved'); } catch (err) { fail(err); } };
+  $('#lgdel') && ($('#lgdel').onclick = async () => { await api('/api/settings/logo', { method: 'DELETE' }); s.logo = ''; STATE.logo = ''; $('#lgprev').src = '/icon.svg'; applyBrand(colIn.value, ''); $('#lgdel').remove(); toast('Logo removed'); });
   const emf = $$('#stf fieldset').find((f) => f.querySelector('legend')?.textContent === 'Email — forgotten PIN / password');
   emf?.querySelector('legend').insertAdjacentHTML('afterend', `<p class="hint" style="margin-top:0">Lets you, your staff, unit owners and tenants reset a forgotten PIN / password with a code sent to the email in their profile. Status: <b>${s.smtp_user && s.smtp_pass_set ? 'set up' : 'not set up'}</b></p>`);
   emf?.insertAdjacentHTML('beforeend', '<button type="button" class="btn small" id="mtest">Save & send test email</button>');
@@ -1162,6 +1220,7 @@ async function profileView(type, id, el, reload) {
     <dt>Permanent address</dt><dd style="white-space:pre-wrap">${esc(p.perm_address) || '—'}</dd>
     ${type === 'tenant' ? `<dt>Occupation</dt><dd>${esc(p.occupation) || '—'}</dd><dt>Work / college address</dt><dd style="white-space:pre-wrap">${esc(p.work_address) || '—'}</dd><dt>People living</dt><dd>${esc(p.members)}</dd>` : `<dt>Joined</dt><dd>${niceDate(p.joined) || '—'}</dd>`}
     <dt>Vehicle number</dt><dd>${esc(p.vehicle_no) || '—'}</dd>
+    ${type === 'tenant' ? `<dt>Parent / guardian</dt><dd>${p.guardian_name ? `${esc(p.guardian_name)}${p.guardian_relation ? ' (' + esc(p.guardian_relation) + ')' : ''}${p.guardian_phone ? `<br><a href="tel:+91${esc(p.guardian_phone)}">${esc(p.guardian_phone)}</a>` : ''}` : '—'}</dd>` : ''}
     <dt>Emergency contact</dt><dd>${p.emergency_name ? `${esc(p.emergency_name)}${p.emergency_relation ? ' (' + esc(p.emergency_relation) + ')' : ''}<br>${p.emergency_phone ? `<a href="tel:+91${esc(p.emergency_phone)}">${esc(p.emergency_phone)}</a>` : ''}` : '—'}</dd>
     ${type === 'tenant' ? `<dt>Family members</dt><dd>${famLines.length ? famLines.map(esc).join('<br>') : '—'}</dd>` : ''}
     ${p.can_verify && p.notes ? `<dt>Private notes</dt><dd style="white-space:pre-wrap">${esc(p.notes)}</dd>` : ''}</dl></div>
@@ -1189,6 +1248,7 @@ async function profileView(type, id, el, reload) {
       ...(type === 'tenant' ? [{ name: 'occupation', label: 'Occupation', ph: 'e.g. Teacher at XYZ school, student, business' }, { name: 'work_address', label: 'Work / college address', type: 'textarea' }] : []),
       { name: 'vehicle_no', label: 'Vehicle number(s)', ph: 'e.g. RJ14 AB 1234' },
       { legend: 'Emergency contact', cols: true, fields: [{ name: 'emergency_name', label: 'Name' }, { name: 'emergency_relation', label: 'Relation' }, { name: 'emergency_phone', label: 'Phone', type: 'tel', full: true }] },
+      ...(type === 'tenant' ? [{ legend: 'Parent / local guardian', cols: true, fields: [{ name: 'guardian_name', label: 'Name' }, { name: 'guardian_relation', label: 'Relation' }, { name: 'guardian_phone', label: 'Phone', type: 'tel', full: true }] }] : []),
       ...(type === 'tenant' ? [{ name: 'family', label: 'Family members living here', type: 'textarea', ph: 'One per line, e.g.\nSunita – wife – 32\nAarav – son – 6' }] : []),
       ...(self ? [] : [{ name: 'notes', label: 'Private notes (only owner/staff see)', type: 'textarea' }]),
     ],
@@ -1307,10 +1367,11 @@ async function myHome() {
   const notices = tf('notices') ? (await api('/api/notices').catch(() => [])).filter((n) => !n.read_by_me).slice(0, 3) : [];
   const bal = m.ledger.balance; const last = m.ledger.bills[0];
   const pending = m.payments.filter((p) => p.status === 'pending');
-  view(`${unitSwitch()}<div class="stats"><div class="stat hero"><div class="k">Namaste ${esc(m.tenant.name.split(' ')[0])} · ${esc(m.tenant.unit_label)}</div>
+  const ck = m.checkin?.enabled && !m.checkin.done ? `<div class="card" style="border-left:4px solid var(--brand)"><h2>👋 Welcome! Complete your check-in</h2><div class="hint" style="margin-top:-4px">Add your details, photo and ID card so the owner can verify you. It takes about 2 minutes.</div><button class="btn primary" onclick="go('checkin')">Start check-in</button></div>` : '';
+  view(`${ck}${unitSwitch()}<div class="stats"><div class="stat hero"><div class="k">Namaste ${esc(m.tenant.name.split(' ')[0])} · ${esc(m.tenant.unit_label)}</div>
       <div class="v">${bal > 0 ? rs(bal) : bal < 0 ? rs(-bal) + ' advance' : 'All paid ✓'}</div><div class="k">${bal > 0 ? 'Amount due' + (last ? ` · ${monthName(last.period)} bill due ${niceDate(last.due_date)}` : '') : 'Nothing to pay right now'}</div></div></div>
     ${notices.map((n) => `<a href="#notices" class="card" style="display:block;text-decoration:none;color:inherit;border-color:var(--brand)"><div class="hint">📢 New notice · ${niceDate(n.created_at.slice(0, 10))}</div><div style="font-weight:700;margin-top:2px">${esc(n.title)}</div>${n.body ? `<div class="muted" style="font-size:14px;margin-top:2px">${esc(n.body.slice(0, 140))}${n.body.length > 140 ? '…' : ''}</div>` : ''}</a>`).join('')}
-    ${m.profile.verify_status !== 'verified' && m.profile.complete < 100 ? `<div class="card" style="border-color:var(--amber)"><h2>Complete your profile <small>${m.profile.complete}%</small></h2>
+    ${!ck && m.profile.verify_status !== 'verified' && m.profile.complete < 100 ? `<div class="card" style="border-color:var(--amber)"><h2>Complete your profile <small>${m.profile.complete}%</small></h2>
       <div class="hint" style="margin-top:-4px">${m.profile.verify_status === 'rejected' ? 'The owner asked you to correct something.' : 'Add your photo, details and Aadhaar card for verification.'}</div><a class="btn primary" href="#account" style="margin-top:10px">Open my profile</a></div>` : ''}
     ${bal > 0 && m.business.upi_id ? `<div class="card"><h2>Pay rent</h2>
       <a class="btn primary block" href="${esc(m.upi_link)}">Pay ${rs(bal)} with UPI app</a>
@@ -1364,11 +1425,15 @@ async function myAccount() {
     <dt>Rent</dt><dd>${rs(t.rent)} / month, ${dueText(t.due_day || m.business.default_due_day, m.business.rent_in_advance)}</dd>${depRows(m.deposit)}
     <dt>Agreement</dt><dd>${niceDate(t.agreement_start) || '—'} → ${niceDate(t.agreement_end) || '—'}</dd></dl>
     ${t.unit_id ? `<div class="actions"><a class="btn small" href="#furniture/${t.unit_id}">🪑 Furniture & fittings</a></div>` : ''}</div>
+    ${t.leaving_on ? `<div class="card" style="border-left:4px solid #e6a700"><h2 style="font-size:15px">📦 You are leaving on ${niceDate(t.leaving_on)}</h2><div class="hint" style="margin-top:-4px">Notice given ${niceDate(t.notice_on)}. Please clear your dues and hand over the keys on that day.</div>${t.notice_by === 'tenant' ? '<div class="actions"><button class="btn small" id="nwd">Withdraw notice — I am staying</button></div>' : ''}</div>`
+      : m.notice?.allowed ? '<div class="actions" style="margin:0 0 10px"><button class="btn small" id="ngive">📦 Give notice to leave</button></div>' : ''}
     <h3 style="font-size:15px;margin:14px 2px 8px">Rent agreement</h3><div id="myag"></div>
     <h3 style="font-size:15px;margin:14px 2px 8px">Inspection reports</h3><div id="myins"></div>
     ${appUpdateCard()}<div class="card"><div class="actions"><button class="btn" id="pw">Change PIN</button><button class="btn danger" id="lo">Log out</button></div></div>`); bindAppUpdate();
   $('#pw').onclick = changePassword; $('#lo').onclick = logout;
   profileView('tenant', STATE.user.tenant_id, $('#pfbox'), () => myAccount());
+  $('#ngive') && ($('#ngive').onclick = () => noticeForm(t.id, t.name, true, m.notice.days));
+  $('#nwd') && ($('#nwd').onclick = async () => { if (await confirmBox('Withdraw your notice? You will continue to stay.', 'Withdraw')) { await api(`/api/tenants/${t.id}/notice`, { method: 'DELETE' }).catch(fail); clearSaved(); toast('Notice withdrawn'); route(); } });
   agreementsSection({ id: t.id }, $('#myag')); inspectionsSection({ id: t.id, unit_id: t.unit_id }, $('#myins'));
 }
 
@@ -1729,7 +1794,7 @@ async function vacanciesPage() {
       ${v.photos.length > 1 ? `<div style="display:flex;gap:6px;overflow-x:auto;padding:6px 6px 0">${v.photos.slice(1, 12).map((p, i) => `<img src="/uploads/${esc(p.file)}" alt="" loading="lazy" data-pv="${v.id}" data-i="${i + 1}" style="width:72px;height:56px;object-fit:cover;border-radius:6px;flex:none;cursor:pointer">`).join('')}</div>` : ''}
       <div style="padding:12px 14px"><div style="font-weight:700;font-size:16px">${esc(listingTitle(v))} ${!v.show_listing && !tenant ? '<span class="pill">hidden from tenants</span>' : ''}</div>
         <div style="font-size:18px;font-weight:800;color:var(--brand);margin-top:2px">${rs(v.rent)}<span class="muted" style="font-size:13px;font-weight:400"> / month${v.deposit ? ` · deposit ${rs(v.deposit)}` : ''}</span></div>
-        <div class="hint">${listingChips(v).map(esc).join(' · ')}${v.vacant_since ? ` · empty since ${niceDate(v.vacant_since)}` : ''}</div>
+        <div class="hint">${listingChips(v).map(esc).join(' · ')}${v.leaving_on ? ` · tenant leaving ${niceDate(v.leaving_on)}` : v.vacant_since ? ` · empty since ${niceDate(v.vacant_since)}` : ''}</div>
         ${v.features ? `<div style="font-size:14px;margin-top:4px">${esc(v.features)}</div>` : ''}
         <div class="actions">${v.can_manage ? `<a class="btn small primary" href="#unit/${v.id}">📷 Photos & details</a>` : `<a class="btn small" href="#unit/${v.id}">See all</a>`}
           <button class="btn small wa" data-sh="${v.id}">Share</button><a class="btn small" target="_blank" href="/api/units/${v.id}/brochure.pdf">Brochure PDF</a>
@@ -1749,7 +1814,7 @@ async function unitListingPage(id) {
         ${v.can_manage ? `<div style="position:absolute;right:4px;bottom:4px;display:flex;gap:4px">${i ? `<button class="btn small" data-cov="${p.id}" style="min-height:28px;padding:2px 6px">⭐</button>` : ''}<button class="btn small" data-cap="${p.id}" style="min-height:28px;padding:2px 6px">✎</button><button class="btn small danger" data-del="${p.id}" style="min-height:28px;padding:2px 6px">✕</button></div>` : ''}</div>`).join('')}</div>`
       : `<div class="muted">${v.can_manage ? 'Add photos of every room, kitchen, bathroom, balcony and the building front. The first photo is the cover.' : 'No photos'}</div>`}
       <div id="upl" class="hint"></div></div>
-    <div class="card"><h2>${esc(listingTitle(v))} ${v.vacant ? pill('vacant') : '<span class="pill partial">occupied</span>'}</h2>
+    <div class="card"><h2>${esc(listingTitle(v))} ${v.vacant ? pill('vacant') : v.leaving_on ? '<span class="pill partial">tenant leaving</span>' : '<span class="pill partial">occupied</span>'}</h2>
       <div style="font-size:20px;font-weight:800;color:var(--brand)">${rs(v.rent)}<span class="muted" style="font-size:13px;font-weight:400"> / month${v.deposit ? ` · deposit ${rs(v.deposit)}` : ''}</span></div>
       <dl class="kv" style="margin-top:8px"><dt>Type</dt><dd>${esc(v.kind) || '—'}</dd><dt>Area</dt><dd>${v.size_sqft ? v.size_sqft + ' sq ft' : '—'}</dd><dt>Floor</dt><dd>${esc(v.floor) || '—'}</dd>
         <dt>Furnishing</dt><dd>${esc(v.furnishing) || '—'}</dd><dt>Available</dt><dd>${v.available_from && v.available_from > todayStr() ? niceDate(v.available_from) : 'Now'}</dd>
@@ -1909,6 +1974,110 @@ async function agreementsSection(t, el) {
   $$('[data-afin]', el).forEach((b) => (b.onclick = async () => { if (await confirmBox('Finalise this agreement? After this it can\'t be changed, and the tenant can see and download it.', 'Finalise')) { await api(`/api/agreements/${b.dataset.afin}/finalise`, { method: 'POST' }).catch(fail); toast('Agreement is final'); again(); } }));
   $$('[data-acopy]', el).forEach((b) => (b.onclick = async () => { const r = await api(`/api/agreements/${b.dataset.acopy}/copy`, { method: 'POST' }).catch(fail); if (r) go(`agreement/${t.id}/${r.id}`); }));
   $$('[data-adel]', el).forEach((b) => (b.onclick = async () => { if (await confirmBox('Delete this saved agreement?', 'Delete')) { await api('/api/agreements/' + b.dataset.adel, { method: 'DELETE' }); again(); } }));
+}
+// ---------- enquiries (website, calls, walk-ins) ----------
+const ENQ_L = { new: 'New', contacted: 'Contacted', visit_booked: 'Visit booked', visited: 'Visited', reserved: 'Token paid — reserved', converted: 'Became tenant', closed: 'Closed' };
+const ENQ_PILL = { new: 'due', contacted: 'partial', visit_booked: 'partial', visited: 'partial', reserved: 'paid', converted: 'paid', closed: '' };
+let ENQ_TAB = 'open';
+async function enquiriesPage() {
+  setTop('Enquiries', { back: 'more', actions: '<button id="addq">+ Add</button>' });
+  const r = await api('/api/enquiries');
+  const open = (e) => !['converted', 'closed'].includes(e.status);
+  const list = r.enquiries.filter((e) => (ENQ_TAB === 'open' ? open(e) : !open(e)));
+  view(`${r.website ? '' : `<div class="card"><div class="hint" style="margin:0">Turn on your <b>property website</b> in Settings to get enquiries, visit bookings and token payments from people searching online. You can also add calls and walk-ins here.</div></div>`}
+    <div class="seg"><button data-q="open" class="${ENQ_TAB === 'open' ? 'on' : ''}">Open (${r.enquiries.filter(open).length})</button><button data-q="done" class="${ENQ_TAB === 'done' ? 'on' : ''}">Done</button></div>
+    <div class="card" style="padding:4px 14px"><ul class="list">${list.map((e) => `<li style="flex-wrap:wrap"><div class="avatar">${e.kind === 'reserve' ? '💰' : e.kind === 'visit' ? '📅' : '🏠'}</div>
+      <div class="main tap" data-eq="${e.id}"><div class="t" style="white-space:normal">${esc(e.name)} <span class="pill ${ENQ_PILL[e.status]}">${ENQ_L[e.status]}</span></div>
+      <div class="s" style="white-space:normal">${esc(e.unit_label || 'Any unit')}${e.visit_date ? ` · visit ${niceDate(e.visit_date)} ${esc(e.visit_time || '')}` : ''}${e.kind === 'reserve' ? ` · token ${rs(e.token_amount)}${e.utr ? ' · UTR ' + esc(e.utr) : ''}` : ''} · ${niceDate(e.created_at.slice(0, 10))}</div>
+      ${e.message ? `<div class="s" style="white-space:normal">“${esc(e.message)}”</div>` : ''}${e.note ? `<div class="s" style="white-space:normal">📝 ${esc(e.note)}</div>` : ''}</div>
+      <div class="actions" style="width:100%;margin:6px 0 4px;justify-content:flex-end"><a class="btn small" href="tel:+91${esc(e.phone)}">Call</a><a class="btn small wa" target="_blank" href="https://wa.me/91${esc(e.phone)}?text=${encodeURIComponent(`Namaste ${e.name}, this is ${STATE.business || ''} about ${e.unit_label || 'your enquiry'}.`)}">WhatsApp</a>${open(e) && e.unit_id ? `<button class="btn small primary" data-mk="${e.id}">Make tenant</button>` : ''}</div></li>`).join('') || `<li class="empty">${ENQ_TAB === 'open' ? 'No open enquiries' : 'Nothing here yet'}</li>`}</ul></div>`);
+  $$('[data-q]').forEach((b) => (b.onclick = () => { ENQ_TAB = b.dataset.q; route(); }));
+  $$('[data-eq]').forEach((el) => (el.onclick = () => { const e = r.enquiries.find((x) => x.id === Number(el.dataset.eq));
+    formModal({ title: `${e.name} · ${e.phone}`, values: e, submit: 'Save',
+      extra: e.kind === 'reserve' ? `<p class="hint">They say they paid a token of ${rs(e.token_amount)}${e.utr ? ` (UTR ${esc(e.utr)})` : ''}. Check your UPI app, then set status to <b>Token paid — reserved</b>: the unit shows as reserved on the website for the reserve period.</p>` : '',
+      fields: [{ name: 'status', label: 'Status', type: 'select', options: r.statuses.map((x) => [x, ENQ_L[x]]) }, { name: 'visit_date', label: 'Visit date', type: 'date' }, { name: 'visit_time', label: 'Visit time' }, { name: 'note', label: 'Notes', type: 'textarea' }],
+      onSubmit: async (d) => { await api('/api/enquiries/' + e.id, { method: 'PUT', body: d }); closeModal(); toast('Saved'); route(); } }); }));
+  $$('[data-mk]').forEach((b) => (b.onclick = async () => { const e = r.enquiries.find((x) => x.id === Number(b.dataset.mk));
+    TENANT_PREFILL = { name: e.name, phone: e.phone, unit_id: e.unit_id }; await api('/api/enquiries/' + e.id, { method: 'PUT', body: { status: 'converted' } }); await tenantForm(null, e.unit_id); TENANT_PREFILL = null; }));
+  $('#addq').onclick = async () => {
+    const vac = await api('/api/vacancies').catch(() => []);
+    formModal({ title: 'Add an enquiry', values: {}, fields: [{ name: 'name', label: 'Name', req: true }, { name: 'phone', label: 'Mobile', type: 'tel', req: true },
+      { name: 'unit_id', label: 'Interested in', type: 'select', options: [['', 'Any unit'], ...vac.map((v) => [v.id, `${v.pname} – ${v.name} (${rs(v.rent)})`])] },
+      { name: 'visit_date', label: 'Visit date (if booked)', type: 'date' }, { name: 'visit_time', label: 'Visit time' }, { name: 'message', label: 'Notes', type: 'textarea' }],
+      onSubmit: async (d) => { await api('/api/enquiries', { body: d }); closeModal(); toast('Added'); route(); } });
+  };
+}
+/** Self check-in for a new tenant: details, family & contacts, photo, ID, house rules. */
+async function checkinPage(stepArg) {
+  const m = await loadMy(); const tid = m.tenant.id;
+  let step = Number(stepArg) || 1;
+  const p = await api(`/api/profile/tenant/${tid}`);
+  setTop('Check-in', { back: '' });
+  const bar = (n) => `<div style="display:flex;gap:4px;margin-bottom:12px">${[1, 2, 3, 4, 5].map((i) => `<div style="flex:1;height:6px;border-radius:3px;background:${i <= n ? 'var(--brand)' : 'var(--line)'}"></div>`).join('')}</div><div class="hint" style="margin:-4px 0 10px">Step ${n} of 5</div>`;
+  const next = () => go(`checkin/${step + 1}`);
+  const formStep = (title, intro, fields) => {
+    view(`${bar(step)}<div class="card"><h2>${title}</h2><p class="hint" style="margin-top:-4px">${intro}</p><form id="cf">${fields.map((f) => fieldHtml(f, p)).join('')}
+      <div class="actions">${step > 1 ? `<button type="button" class="btn" onclick="go('checkin/${step - 1}')">Back</button>` : ''}<button class="btn primary" style="flex:1">Next</button></div></form></div>`);
+    $('#cf').onsubmit = async (e) => { e.preventDefault(); try { await api(`/api/profile/tenant/${tid}`, { method: 'PUT', body: readForm(e.target) }); next(); } catch (err) { fail(err); } };
+  };
+  if (step === 1) return formStep('About you', `Namaste ${esc(m.tenant.name.split(' ')[0])}! The owner needs these details for your rent agreement and police verification.`, [
+    { name: 'father_name', label: "Father's / husband's name", req: true }, { name: 'dob', label: 'Date of birth', type: 'date' },
+    { name: 'gender', label: 'Gender', type: 'select', options: [['', '—'], ['Male', 'Male'], ['Female', 'Female'], ['Other', 'Other']] }, { name: 'email', label: 'Email (to reset a forgotten PIN)', type: 'email' },
+    { name: 'occupation', label: 'Occupation', ph: 'e.g. teacher, student, business' }, { name: 'work_address', label: 'Work / college address', type: 'textarea' },
+    { name: 'perm_address', label: 'Permanent (home town) address', type: 'textarea', req: true }]);
+  if (step === 2) return formStep('Family & contacts', 'Who lives with you, and whom to call in an emergency.', [
+    { name: 'family', label: 'Family members living with you', type: 'textarea', ph: 'One per line, e.g.\nSunita – wife – 32\nAarav – son – 6' },
+    { legend: 'Parent / local guardian (for students)', cols: true, fields: [{ name: 'guardian_name', label: 'Name' }, { name: 'guardian_relation', label: 'Relation' }, { name: 'guardian_phone', label: 'Phone', type: 'tel', full: true }] },
+    { legend: 'Emergency contact', cols: true, fields: [{ name: 'emergency_name', label: 'Name', req: true }, { name: 'emergency_relation', label: 'Relation' }, { name: 'emergency_phone', label: 'Phone', type: 'tel', req: true, full: true }] },
+    { name: 'vehicle_no', label: 'Vehicle number(s)', ph: 'e.g. RJ14 AB 1234' }]);
+  if (step === 3) {
+    view(`${bar(3)}<div class="card"><h2>Your photo</h2><p class="hint" style="margin-top:-4px">A clear photo of your face, like a passport photo.</p>
+      <div style="text-align:center;margin:10px 0">${p.photo ? `<img src="/uploads/${esc(p.photo)}" style="width:140px;height:140px;border-radius:50%;object-fit:cover">` : '<div class="avatar" style="width:140px;height:140px;font-size:54px;margin:auto">🙂</div>'}</div>
+      <div class="actions"><label class="btn" style="flex:1;cursor:pointer">📷 Take photo<input type="file" accept="image/*" capture="user" class="ckph" hidden></label><label class="btn" style="flex:1;cursor:pointer">🖼️ Choose photo<input type="file" accept="image/*" class="ckph" hidden></label></div>
+      <div class="actions"><button class="btn" onclick="go('checkin/2')">Back</button><button class="btn primary" style="flex:1" id="nx" ${p.photo ? '' : 'disabled'}>Next</button></div></div>`);
+    $$('.ckph').forEach((inp) => (inp.onchange = async () => { const f = inp.files[0]; if (!f) return; toast('Uploading…'); try { await api(`/api/profile/tenant/${tid}/photo`, { body: { photo: await imageToDataUrl(f, 800) } }); route(); } catch (err) { fail(err); } }));
+    $('#nx').onclick = next; return;
+  }
+  if (step === 4) {
+    const hasId = p.docs.some((d) => /aadhaar|voter|driving|passport/i.test(d.doc_type));
+    view(`${bar(4)}<div class="card"><h2>ID proof</h2><p class="hint" style="margin-top:-4px">Aadhaar card front and back (or voter ID, driving licence or passport). Lay it flat in good light with all four corners visible.</p>
+      ${p.docs.map((d) => `<div class="hint">✓ ${esc(d.doc_type)} uploaded ${pill(d.status)}</div>`).join('')}
+      <form id="df">${fieldHtml({ name: 'doc_type', label: 'Document', type: 'select', options: p.doc_types.map((x) => [x, x]) }, { doc_type: hasId ? 'PAN card' : 'Aadhaar card' })}
+        ${fieldHtml({ name: 'doc_number', label: 'Number on the card', ph: 'e.g. 1234 5678 9012' }, {})}${fieldHtml({ name: 'file', label: 'Front side', type: 'doc' }, {})}${fieldHtml({ name: 'file_back', label: 'Back side', type: 'doc' }, {})}
+        <button class="btn block" id="up">Upload this document</button></form>
+      <div class="actions"><button class="btn" onclick="go('checkin/3')">Back</button><button class="btn primary" style="flex:1" id="nx" ${hasId ? '' : 'disabled'}>Next</button></div></div>`);
+    // same camera / gallery pickers as the document form
+    $$('.docpick').forEach((box) => { const ins = $$('input[type=file]', box); ins.forEach((inp) => (inp.onchange = () => { const f = inp.files[0]; if (!f) return; ins.forEach((o) => { if (o !== inp) o.value = ''; }); $('.docprev', box).innerHTML = f.type.startsWith('image/') ? `<img src="${URL.createObjectURL(f)}" style="max-width:100%;max-height:160px;border-radius:8px">` : `✓ ${esc(f.name)}`; })); });
+    $('#df').onsubmit = async (e) => {
+      e.preventDefault(); const d = readForm(e.target);
+      for (const el of $$('#df input[type=file]')) if (el.files[0]) d[el.name] = await fileToDataUrl(el.files[0]);
+      if (!d.file) return toast('Take a photo of the front side', true);
+      const b = $('#up'); b.disabled = true; b.textContent = 'Uploading…';
+      try { await api(`/api/profile/tenant/${tid}/docs`, { body: d }); toast('Uploaded'); route(); } catch (err) { fail(err); b.disabled = false; b.textContent = 'Upload this document'; }
+    };
+    $('#nx').onclick = next; return;
+  }
+  const rules = m.checkin.rules;
+  view(`${bar(5)}<div class="card"><h2>${rules ? 'House rules' : 'All done?'}</h2>
+    ${rules ? `<div style="white-space:pre-wrap;background:var(--bg);border-radius:10px;padding:12px;font-size:15px;line-height:1.5" data-notr>${esc(rules)}</div><label class="check" style="margin-top:12px"><input type="checkbox" id="acc"> I have read and accept the house rules</label>` : '<p>Tap Finish to send your details to the owner for verification.</p>'}
+    <div class="actions"><button class="btn" onclick="go('checkin/4')">Back</button><button class="btn primary" style="flex:1" id="fin">Finish check-in</button></div></div>`);
+  $('#fin').onclick = async () => {
+    try { await api('/api/me/checkin', { body: { accept_rules: $('#acc')?.checked || false } }); clearSaved();
+      view(`<div class="card" style="text-align:center"><div style="font-size:54px">✅</div><h2>Check-in complete</h2><p class="hint">Thank you! The owner will check your ID and details.</p><button class="btn primary" onclick="go('')">Go to home</button></div>`);
+    } catch (err) { fail(err); }
+  };
+}
+/** Notice to leave: tenant in their app, or the owner recording it. */
+function noticeForm(tenantId, name, self, days = 30) {
+  const min = new Date(); min.setDate(min.getDate() + days);
+  const def = `${min.getFullYear()}-${String(min.getMonth() + 1).padStart(2, '0')}-${String(min.getDate()).padStart(2, '0')}`;
+  formModal({ title: self ? 'Give notice to leave' : `${name} is leaving`, submit: self ? 'Send notice' : 'Save notice', values: { leaving_on: def },
+    extra: `<p class="hint">${self ? `Your agreement asks for <b>${days} days'</b> notice. The owner gets a message straight away; you can withdraw it later if your plans change.` : `Notice period: ${days} days (Settings). The unit is listed as available from the day after.`}</p>`,
+    fields: [{ name: 'leaving_on', label: self ? 'I will leave on' : 'Leaving on', type: 'date', req: true }, { name: 'reason', label: 'Reason (optional)', ph: self ? 'e.g. job transfer' : '' }],
+    onSubmit: async (d) => {
+      const r = await api(`/api/tenants/${tenantId}/notice`, { body: d });
+      closeModal(); toast(r.short ? `Saved — this is less than ${r.notice_days} days' notice` : 'Notice saved', r.short); clearSaved(); route();
+    } });
 }
 /** Upload an agreement made outside Kiraya (on paper, at a lawyer's, another app): a PDF, or photos of its pages. */
 function uploadAgreement(t, after) {

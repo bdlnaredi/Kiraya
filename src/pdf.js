@@ -13,8 +13,15 @@ function upiLink(s, amount, note) {
   return 'upi://pay?' + p.toString().replace(/\+/g, '%20');
 }
 
+/** Your logo (Settings → Branding) at the top right of bills, receipts and brochures. */
+function logo(doc, s, x, y, size) {
+  if (!s.logo) return false;
+  try { doc.image(require('path').join(require('./db').DATA_DIR, 'uploads', require('path').basename(s.logo)), x, y, { fit: [size, size], align: 'right' }); return true; } catch { return false; }
+}
+const brand = (s) => (/^#[0-9a-f]{6}$/i.test(s.brand_color || '') ? s.brand_color : '#0f5c4d');
 function header(doc, s, title) {
-  doc.fontSize(20).font('Helvetica-Bold').text(s.business_name || 'Kiraya', { align: 'left' });
+  logo(doc, s, 485, 42, 60);
+  doc.fontSize(20).font('Helvetica-Bold').fillColor(brand(s)).text(s.business_name || 'Kiraya', 50, 50, { align: 'left', width: 420 }).fillColor('#000');
   doc.fontSize(9).font('Helvetica').fillColor('#555')
     .text([s.owner_name, s.owner_phone].filter(Boolean).join('  |  '));
   doc.moveDown(0.5).fillColor('#000').fontSize(14).font('Helvetica-Bold').text(title);
@@ -43,7 +50,7 @@ async function billPdf(bill, tenant, unitLabel, balance, depositDue, payee) {
   row(d, 'Tenant', tenant.name); row(d, 'Phone', tenant.phone); row(d, 'Unit', unitLabel || '-');
   row(d, 'Due date', bill.due_date || '-'); d.moveDown(0.5);
   row(d, `Rent for ${mn(bill.period)}`, money(bill.rent));
-  if (bill.elec_rate) row(d, `Electricity used in ${mn(usagePeriod(bill.period, s))} (${bill.elec_prev ?? 0} -> ${bill.elec_curr ?? '-'} = ${bill.elec_units} units x ${bill.elec_rate})`, money(bill.elec_amount));
+  if (bill.elec_rate) row(d, `Electricity used in ${mn(usagePeriod(bill.period, s))} ${bill.elec_curr == null ? '(reading pending)' : `(${bill.elec_prev ?? 0} -> ${bill.elec_curr} = ${bill.elec_units} units x ${bill.elec_rate})`}`, money(bill.elec_amount));
   if (bill.water) row(d, 'Water', money(bill.water));
   if (bill.maintenance) row(d, 'Maintenance', money(bill.maintenance));
   if (bill.other) row(d, `Other${bill.other_note ? ' - ' + bill.other_note : ''}`, money(bill.other));
@@ -80,4 +87,4 @@ async function receiptPdf(p, tenant, unitLabel, balance, isDeposit, payee) {
   return toBuffer(d);
 }
 
-module.exports = { billPdf, receiptPdf, upiLink, money };
+module.exports = { logo, brand, billPdf, receiptPdf, upiLink, money };

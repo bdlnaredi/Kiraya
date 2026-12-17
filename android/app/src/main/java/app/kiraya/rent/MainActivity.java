@@ -86,6 +86,8 @@ public class MainActivity extends Activity {
         WebView.setWebContentsDebuggingEnabled(false);
         web = new WebView(this);
         web.setBackgroundColor(Color.parseColor("#f4f2ee"));
+        int bar = getSharedPreferences("kiraya", MODE_PRIVATE).getInt("bar_color", 0);
+        if (bar != 0) getWindow().setStatusBarColor(bar);
         FrameLayout root = new FrameLayout(this);
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
         lockView = buildLockView();
@@ -345,6 +347,18 @@ public class MainActivity extends Activity {
 
     /** Called from the web pages (offline page: retry; Kiraya pages: push token). */
     private class Bridge {
+        /** The owner's brand colour (Settings → Branding) for the phone's status bar. */
+        @JavascriptInterface
+        public void setBarColor(String hex) {
+            try {
+                int c = Color.parseColor(hex);
+                getSharedPreferences("kiraya", MODE_PRIVATE).edit().putInt("bar_color", c).apply();
+                runOnUiThread(() -> getWindow().setStatusBarColor(c));
+            } catch (Exception ignored) {
+                // not a colour
+            }
+        }
+
         @JavascriptInterface
         public boolean lockAvailable() {
             return AppLock.available(MainActivity.this);

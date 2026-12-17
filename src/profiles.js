@@ -9,7 +9,7 @@ const { db, DATA_DIR, getSettings } = require('./db');
 const UPLOADS = path.join(DATA_DIR, 'uploads');
 const TABLE = { tenant: 'tenants', staff: 'staff' };
 const EDITABLE = ['father_name', 'dob', 'gender', 'alt_phone', 'email', 'perm_address', 'occupation', 'work_address',
-  'emergency_name', 'emergency_phone', 'emergency_relation', 'vehicle_no', 'family', 'id_proof', 'notes'];
+  'emergency_name', 'emergency_phone', 'emergency_relation', 'vehicle_no', 'family', 'id_proof', 'notes', 'guardian_name', 'guardian_phone', 'guardian_relation'];
 const DOC_TYPES = ['Aadhaar card', 'PAN card', 'Voter ID', 'Driving licence', 'Passport', 'Police verification', 'Rent agreement', 'Job / college ID', 'Other'];
 
 const str = (v) => (v == null ? '' : String(v).trim());

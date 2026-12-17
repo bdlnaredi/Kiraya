@@ -28,7 +28,11 @@ function register(app, { anyUser, wrap, saveImage }) {
   function out(unit, u) {
     const photos = db.prepare('SELECT id, file, caption FROM unit_photos WHERE unit_id = ? ORDER BY sort, id').all(unit.id);
     const t = db.prepare('SELECT move_out FROM tenants WHERE unit_id = ? ORDER BY move_out DESC').get(unit.id);
-    return { id: unit.id, name: unit.name, pname: unit.pname, address: unit.paddress, rent: unit.rent, deposit: unit.deposit, kind: unit.kind, size_sqft: unit.size_sqft,
+    // a tenant under notice: the unit is free from the day after they leave
+    const leaving = db.prepare('SELECT leaving_on FROM tenants WHERE unit_id = ? AND active = 1 AND leaving_on IS NOT NULL').get(unit.id)?.leaving_on || null;
+    const freeFrom = leaving ? (() => { const [y, m, d] = leaving.split('-').map(Number); return new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10); })() : null;
+    if (freeFrom && (!unit.available_from || unit.available_from < freeFrom)) unit = { ...unit, available_from: freeFrom };
+    return { leaving_on: leaving, id: unit.id, name: unit.name, pname: unit.pname, address: unit.paddress, rent: unit.rent, deposit: unit.deposit, kind: unit.kind, size_sqft: unit.size_sqft,
       floor: unit.floor, furnishing: unit.furnishing, available_from: unit.available_from, listing_desc: unit.listing_desc, features: unit.features, preferred: unit.preferred,
       show_listing: !!unit.show_listing, notes: canManage(u, unit) ? unit.notes : undefined, vacant: isVacant(unit.id), vacant_since: t?.move_out || null,
       photos, cover: photos[0]?.file || null, contact: contactFor(unit), can_manage: canManage(u, unit) };
@@ -38,7 +42,7 @@ function register(app, { anyUser, wrap, saveImage }) {
     const u = req.user;
     if (u.role === 'tenant' && !tenantFeatureOn('vacancies')) throw new Error('This is not turned on yet.');
     const rows = db.prepare(`SELECT u.*, p.name AS pname, p.address AS paddress FROM units u JOIN properties p ON p.id = u.property_id
-      WHERE u.merged_into IS NULL AND u.archived = 0 AND u.id NOT IN (SELECT unit_id FROM tenants WHERE active = 1 AND unit_id IS NOT NULL) ORDER BY p.name, u.name`).all();
+      WHERE u.merged_into IS NULL AND u.archived = 0 AND u.id NOT IN (SELECT unit_id FROM tenants WHERE active = 1 AND unit_id IS NOT NULL AND leaving_on IS NULL) ORDER BY p.name, u.name`).all();
     res.json(rows.filter((x) => canView(u, x)).map((x) => out(x, u)));
   }));
 
@@ -87,7 +91,9 @@ function register(app, { anyUser, wrap, saveImage }) {
     const L = out(unit, req.user); const s = getSettings();
     const d = unicode(new PDFDocument({ size: 'A4', margin: 40 }));
     const chunks = []; d.on('data', (c) => chunks.push(c)); const done = new Promise((r) => d.on('end', () => r(Buffer.concat(chunks))));
-    d.rect(0, 0, 595, 90).fill('#0f5c4d');
+    const P = require('./pdf');
+    d.rect(0, 0, 595, 90).fill(P.brand(s));
+    if (s.logo) { d.roundedRect(497, 13, 64, 64, 8).fill('#fff'); P.logo(d, s, 500, 16, 58); }
     d.fillColor('#fff').font('Helvetica-Bold').fontSize(26).text('TO LET', 40, 22);
     d.font('Helvetica').fontSize(13).text(`${L.kind ? L.kind + ' - ' : ''}${L.pname} - ${L.name}`, 40, 56);
     d.fillColor('#000'); d.y = 110;
@@ -97,7 +103,7 @@ function register(app, { anyUser, wrap, saveImage }) {
     const small = ph.slice(1, 4);
     if (small.length) { small.forEach((p, i) => img(p.file, 40 + i * 175, d.y, 165, 115)); d.y += 125; }
     const row = (k, v) => { if (!v) return; const y = d.y; d.font('Helvetica-Bold').fontSize(11.5).text(k, 40, y, { width: 150 }); d.font('Helvetica').text(String(v), 190, y, { width: 365 }); d.y = Math.max(d.y, y + 16) + 3; };
-    d.font('Helvetica-Bold').fontSize(20).fillColor('#0f5c4d').text(`${money(L.rent)} / month`, 40, d.y); d.fillColor('#000'); d.moveDown(0.4);
+    d.font('Helvetica-Bold').fontSize(20).fillColor(require('./pdf').brand(s)).text(`${money(L.rent)} / month`, 40, d.y); d.fillColor('#000'); d.moveDown(0.4);
     row('Security deposit', L.deposit ? money(L.deposit) : '');
     row('Type', L.kind); row('Area', L.size_sqft ? `${L.size_sqft} sq ft` : ''); row('Floor', L.floor); row('Furnishing', L.furnishing);
     row('Available from', L.available_from ? new Date(L.available_from).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'Now');

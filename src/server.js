@@ -18,6 +18,8 @@ const HELP = require('./helpers');
 const AMEN = require('./amenities');
 const LIST = require('./listings');
 const RECOVERY = require('./recovery');
+const NOTICE = require('./notice');
+const WEBSITE = require('./website');
 const AGR = require('./agreements');
 const INS = require('./inspections');
 const OPS = require('./ops');
@@ -130,7 +132,7 @@ const ownerExists = () => !!db.prepare("SELECT 1 FROM users WHERE role = 'owner'
 app.get('/api/status', (req, res) => {
   const s = getSettings();
   const cu = currentUser(req);
-  res.json({ setup_needed: !ownerExists(), user: cu, recovery_email: cu ? !!RECOVERY_EMAIL(cu) : undefined, business_name: s.business_name, app_link: s.app_link, tenant_features: TENANT_FEATURES.filter(tenantFeatureOn), rent_in_advance: B.isAdvance(s), default_due_day: Number(s.default_due_day) || 25 });
+  res.json({ setup_needed: !ownerExists(), user: cu, recovery_email: cu ? !!RECOVERY_EMAIL(cu) : undefined, business_name: s.business_name, brand_color: s.brand_color || '', logo: s.logo || '', checkin: s.checkin !== '0', app_link: s.app_link, tenant_features: TENANT_FEATURES.filter(tenantFeatureOn), rent_in_advance: B.isAdvance(s), default_due_day: Number(s.default_due_day) || 25 });
 });
 
 app.post('/api/setup', wrap((req, res) => {
@@ -216,10 +218,31 @@ function canSeeTenant(req, tenantId) { return req.user.role === 'owner' || (req.
 const SECRET_KEYS = ['push_service_account', 'smtp_pass'];
 const publicSettings = () => { const s = getSettings(); return { ...Object.fromEntries(Object.entries(s).filter(([k]) => !k.startsWith('gdrive_') && !SECRET_KEYS.includes(k))), smtp_pass_set: !!s.smtp_pass }; };
 app.get('/api/settings', owner, (req, res) => res.json(publicSettings()));
+// ---------- branding: logo + colour ----------
+app.post('/api/settings/logo', owner, wrap((req, res) => {
+  const old = getSettings().logo;
+  const name = saveImage(req.body.logo);
+  setSettings({ logo: name });
+  if (old) fs.rm(path.join(UPLOADS, path.basename(old)), () => {});
+  res.json({ logo: name });
+}));
+app.delete('/api/settings/logo', owner, wrap((req, res) => {
+  const old = getSettings().logo;
+  setSettings({ logo: '' });
+  if (old) fs.rm(path.join(UPLOADS, path.basename(old)), () => {});
+  res.json({ ok: true });
+}));
+/** The logo is public: the login screen and the property website show it. */
+app.get('/brand/logo', (req, res) => {
+  const l = getSettings().logo;
+  if (!l) return res.redirect('/icon.svg');
+  res.set('Cache-Control', 'public, max-age=86400').sendFile(path.join(UPLOADS, path.basename(l)), (e) => e && !res.headersSent && res.redirect('/icon.svg'));
+});
 app.put('/api/settings', owner, wrap((req, res) => {
   const b = { ...(req.body || {}) };
   if (!str(b.smtp_pass)) delete b.smtp_pass; else b.smtp_pass = str(b.smtp_pass).replace(/\s+/g, ''); // blank = keep; Gmail app passwords are shown with spaces
-  delete b.smtp_pass_set;
+  delete b.smtp_pass_set; delete b.logo; // the logo has its own upload
+  if ('brand_color' in b) b.brand_color = /^#[0-9a-f]{6}$/i.test(str(b.brand_color)) ? str(b.brand_color).toLowerCase() : '';
   setSettings(Object.fromEntries(Object.entries(b).filter(([k]) => !k.startsWith('gdrive_') && k !== 'push_service_account')));
   res.json(publicSettings());
 }));
@@ -270,7 +293,9 @@ app.get('/api/dashboard', staffOrOwner, (req, res) => {
     pending_payments: db.prepare(`SELECT p.*, t.name FROM payments p JOIN tenants t ON t.id = p.tenant_id WHERE p.status='pending'${tu.sql} ORDER BY p.created_at`).all(...tu.args),
     open_tickets: db.prepare(`SELECT k.*, t.name AS tenant_name FROM tickets k LEFT JOIN tenants t ON t.id = k.tenant_id WHERE k.status IN ('open','in_progress')${ku.sql} ORDER BY CASE k.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 ELSE 2 END, k.created_at`).all(...ku.args)
       .map((k) => ({ ...k, unit_label: unitLabel(k.unit_id) })),
-    expiring: tenants.filter((t) => t.agreement_end && t.agreement_end <= in30).map((t) => ({ id: t.id, name: t.name, unit_label: t.unit_label, agreement_end: t.agreement_end })),
+    enquiries_new: req.user.role === 'owner' || (req.user.perms || []).includes('tenants') ? website.newCount() : 0,
+    under_notice: tenants.filter((t) => t.leaving_on).sort((a, b) => a.leaving_on.localeCompare(b.leaving_on)).map((t) => ({ id: t.id, name: t.name, unit_label: t.unit_label, leaving_on: t.leaving_on, notice_by: t.notice_by })),
+    expiring: tenants.filter((t) => t.agreement_end && t.agreement_end <= in30 && !t.leaving_on).map((t) => ({ id: t.id, name: t.name, unit_label: t.unit_label, agreement_end: t.agreement_end })),
     vacant: db.prepare(`SELECT u.*, p.name AS pname, (SELECT file FROM unit_photos ph WHERE ph.unit_id = u.id ORDER BY sort, id LIMIT 1) AS cover, (SELECT COUNT(*) FROM unit_photos ph WHERE ph.unit_id = u.id) AS photo_count FROM units u JOIN properties p ON p.id=u.property_id WHERE u.merged_into IS NULL AND u.archived = 0 AND u.id NOT IN (SELECT unit_id FROM tenants WHERE active=1 AND unit_id IS NOT NULL)${uu.sql}`).all(...uu.args),
     ...(() => { // meter readings for last month's electricity, from the 1st of the month
       const ids = db.prepare(`SELECT t.id FROM tenants t WHERE t.active = 1 AND t.elec_metered = 1${tu.sql}`).all(...tu.args).map((r) => r.id);
@@ -287,7 +312,7 @@ app.get('/api/dashboard', staffOrOwner, (req, res) => {
 app.get('/api/properties', can('rent', 'tenants', 'repairs', 'expenses'), (req, res) => {
   const props = db.prepare('SELECT * FROM properties ORDER BY name').all();
   const uu = inUnits(req.user, 'u.id');
-  const units = db.prepare(`SELECT u.*, t.id AS tenant_id, t.name AS tenant_name, l.name AS landlord_name FROM units u
+  const units = db.prepare(`SELECT u.*, t.id AS tenant_id, t.name AS tenant_name, t.leaving_on, l.name AS landlord_name FROM units u
     LEFT JOIN tenants t ON t.unit_id = u.id AND t.active = 1 LEFT JOIN landlords l ON l.id = u.landlord_id WHERE u.archived = 0${uu.sql} ORDER BY u.name`).all(...uu.args);
   for (const u of units) if (u.combined) u.parts = units.filter((x) => x.merged_into === u.id).map((x) => ({ id: x.id, name: x.name, rent: x.rent, size_sqft: x.size_sqft }));
   res.json(props.map((p) => ({ ...p, units: units.filter((u) => u.property_id === p.id) })).filter((p) => !scoped(req.user) || p.units.length));
@@ -507,6 +532,25 @@ app.post('/api/tenants/:id/unlink', can('tenants'), wrap((req, res) => {
   res.json({ ok: true, needs_login: true });
 }));
 /** Tenant app: the units this person rents, and which one they are looking at. */
+/** Self check-in: the tenant has filled in their details, photo and ID, and accepts the house rules. */
+app.post('/api/me/checkin', auth('tenant'), wrap((req, res) => {
+  const tid = req.user.tenant_id;
+  const t = db.prepare('SELECT * FROM tenants WHERE id = ?').get(tid);
+  const ids = groupIds(tid);
+  const q = ids.map(() => '?').join(',');
+  const missing = [];
+  if (!t.photo) missing.push('your photo');
+  if (!str(t.father_name)) missing.push("father's / husband's name");
+  if (!str(t.perm_address)) missing.push('permanent address');
+  if (!str(t.emergency_name) || !str(t.emergency_phone)) missing.push('emergency contact');
+  if (!db.prepare(`SELECT 1 FROM documents WHERE owner_type = 'tenant' AND owner_id IN (${q}) AND doc_type IN ('Aadhaar card','Voter ID','Driving licence','Passport')`).get(...ids)) missing.push('an ID document (Aadhaar or other)');
+  if (missing.length) throw new Error('Still needed: ' + missing.join(', '));
+  if (str(getSettings().house_rules) && !req.body.accept_rules) throw new Error('Please read and accept the house rules');
+  const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  db.prepare(`UPDATE tenants SET checkin_at = ?, rules_accepted_at = ?, verify_status = CASE WHEN verify_status = 'verified' THEN 'verified' ELSE 'pending' END WHERE id IN (${q})`).run(now, getSettings().house_rules ? now : null, ...ids);
+  notify({ owner: true, perms: ['tenants'], users: landlordUsers(tid) }, { title: `✅ ${t.name} completed check-in`, body: `${unitLabel(t.unit_id)} · details, photo and ID added — please verify`, path: `tenant/${tid}/profile`, channel: 'general' });
+  res.json({ ok: true });
+}));
 app.get('/api/me/units', auth('tenant'), (req, res) => {
   res.json({ active: req.user.tenant_id, units: req.user.tenancies.map((id) => {
     const t = db.prepare('SELECT id, unit_id, rent FROM tenants WHERE id = ?').get(id);
@@ -531,7 +575,7 @@ app.post('/api/tenants/:id/pin', can('tenants'), wrap((req, res) => {
 app.post('/api/tenants/:id/moveout', can('tenants'), wrap((req, res) => {
   mustTenant(req, req.params.id);
   const b = req.body;
-  db.prepare('UPDATE tenants SET active = 0, move_out = ?, deposit_refunded = ?, deposit_note = ? WHERE id = ?')
+  db.prepare('UPDATE tenants SET active = 0, move_out = ?, deposit_refunded = ?, deposit_note = ?, leaving_on = NULL, notice_on = NULL WHERE id = ?')
     .run(date(b.move_out) || B.today(), num(b.deposit_refunded), str(b.deposit_note), req.params.id);
   const u = loginOf(req.params.id);
   const still = groupIds(req.params.id, true);
@@ -786,6 +830,8 @@ HELP.register(app, { owner, anyUser, wrap, saveImage, unitLabel });
 AMEN.register(app, { owner, anyUser, can, wrap, unitLabel, tenantOk });
 const canOpenUnitPhoto = LIST.register(app, { anyUser, wrap, saveImage });
 RECOVERY.register(app, { wrap, rateLimit, startSession, owner });
+const website = WEBSITE.register(app, { rateLimit, can, anyUser, wrap, unitLabel });
+const notice = NOTICE.register(app, { anyUser, wrap, unitLabel, tenantOk, landlordUsers });
 const canOpenAgreementFile = AGR.register(app, { anyUser, wrap, unitLabel, payeeFor, tenantOk });
 const canOpenInspectionPhoto = INS.register(app, { anyUser, wrap, saveImage, unitLabel, tenantOk });
 const ops = OPS.register(app, { anyUser, wrap, saveImage, unitLabel });
@@ -948,7 +994,9 @@ app.get('/api/my', auth('tenant'), (req, res) => {
     deposit: B.depositInfo(t),
     profile: { complete: PR.getProfile(req.user, 'tenant', t.id).complete, verify_status: t.verify_status, photo: t.photo },
     deposit_upi_link: upiLink(s, B.depositInfo(t).to_collect, `Deposit ${t.name}`),
-    tenant: { id: t.id, unit_id: t.unit_id, name: t.name, phone: t.phone, unit_label: unitLabel(t.unit_id), rent: t.rent, deposit: t.deposit, deposit_paid: t.deposit_paid, agreement_start: t.agreement_start, agreement_end: t.agreement_end, due_day: t.due_day, move_in: t.move_in },
+    tenant: { id: t.id, unit_id: t.unit_id, name: t.name, phone: t.phone, unit_label: unitLabel(t.unit_id), rent: t.rent, deposit: t.deposit, deposit_paid: t.deposit_paid, agreement_start: t.agreement_start, agreement_end: t.agreement_end, due_day: t.due_day, move_in: t.move_in, leaving_on: t.leaving_on, notice_on: t.notice_on, notice_by: t.notice_by },
+    notice: { days: Number(getSettings().notice_days) || 30, allowed: getSettings().tenant_notice !== '0' },
+    checkin: { enabled: getSettings().checkin !== '0', done: !!t.checkin_at, at: t.checkin_at, rules: getSettings().house_rules || '' },
     business: { rent_in_advance: B.isAdvance(s), default_due_day: Number(s.default_due_day) || 25, name: s.business_name, owner_name: s.owner_name, owner_phone: s.owner_phone, upi_id: s.upi_id, upi_name: s.upi_name },
     ledger: { balance: L.balance, bills: L.bills.slice().reverse(), charges: L.charges, entries: L.entries },
     payments: db.prepare('SELECT * FROM payments WHERE tenant_id = ? ORDER BY date DESC, id DESC').all(t.id),
@@ -1055,6 +1103,7 @@ app.post('/api/reminders/push', can('rent'), wrap((req, res) => {
 
 // ---------- scheduled jobs ----------
 function dailyJobs() {
+  try { notice.remind(); } catch (e) { console.error('[kiraya] notice reminders:', e.message); }
   try {
     if (getSettings().auto_generate === '1' && ownerExists()) {
       const cur = B.currentPeriod();
